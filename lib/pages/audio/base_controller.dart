@@ -113,6 +113,9 @@ mixin BaseAudioController<T>
     GStorage.setting.put(SettingBoxKey.desktopVolume, volume.toPrecision(3));
   }
 
+  /// 正在取、打开接着要播放的
+  bool isPreparing = false;
+
   void startStatusTimer() {
     _statusTimer?.cancel();
     _statusTimer = Timer(
@@ -175,15 +178,25 @@ mixin BaseAudioController<T>
   }
 
   Future<void> onOpenMedia(String url, {bool grpc = true}) async {
-    await _initPlayerIfNeeded();
-    if (player == null) return;
-    _setMediaHeaderIfNeeded(grpc);
-    await player!.open(Media(url, start: start), play: false);
-    await onPlay();
-    start = null;
+    isPreparing = true;
+    try {
+      await _initPlayerIfNeeded();
+      if (player == null) return;
+      _setMediaHeaderIfNeeded(grpc);
+      await player!.open(Media(url, start: start), play: false);
+      await onPlay();
+      start = null;
+    } finally {
+      isPreparing = false;
+    }
   }
 
   void updatePlaybackState({Duration? position, String? debugLabel}) {
+    if (!playerStatus.isPlaying && isPreparing) {
+      // 接着还要播放，先不报告停止，原因见 PlPlayerController
+      startStatusTimer();
+      return;
+    }
     videoPlayerServiceHandler?.onUpdateState(
       playerStatus,
       false,
@@ -248,8 +261,8 @@ mixin BaseAudioController<T>
         }
       }),
       stream.completed.listen((completed) {
-        videoDetailController?.playedTime = player!.state.duration;
         if (completed) {
+          videoDetailController?.playedTime = player!.state.duration;
           playerStatus = .completed;
           startStatusTimer();
           if (shutdownTimerService.isWaiting) {

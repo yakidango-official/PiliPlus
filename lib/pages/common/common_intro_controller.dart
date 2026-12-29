@@ -68,6 +68,9 @@ abstract class CommonIntroController extends GetxController
   bool prevPlay();
   bool nextPlay();
 
+  /// 播完了，正在加载接着要播放的是哪个
+  bool isLoadingNext = false;
+
   void actionShareVideo(BuildContext context);
 
   void onChangeEpisode(BaseEpisodeItem episode);

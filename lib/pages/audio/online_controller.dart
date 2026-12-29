@@ -172,11 +172,17 @@ class OnlineAudioController extends GetxController
 
   Future<bool> _queryPlayUrl() async {
     _querySponsorBlock();
-    final res = await AudioGrpc.audioPlayUrl(
-      itemType: itemType,
-      oid: oid,
-      subId: subId,
-    );
+    final LoadingState<PlayURLResp> res;
+    isPreparing = true;
+    try {
+      res = await AudioGrpc.audioPlayUrl(
+        itemType: itemType,
+        oid: oid,
+        subId: subId,
+      );
+    } finally {
+      isPreparing = false;
+    }
     if (res case Success(:final response)) {
       _onPlay(response);
       return true;

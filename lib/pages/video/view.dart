@@ -214,6 +214,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     PlPlayerController.setPlayCallBack(
       playCallBack,
       playOwner: (tag: heroTag, type: introController.runtimeType),
+      isPreparing: () =>
+          videoDetailController.isQuerying || introController.isLoadingNext,
     );
   }
 

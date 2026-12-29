@@ -376,9 +376,12 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     }
     if (_item.isNotEmpty) {
       setMediaItem(_item.last);
-      playbackState.add(
-        playbackState.value.copyWith(processingState: .ready, playing: false),
-      );
+      // 页面退出的动画结束时，返回的视频可能已经接着播放了
+      if (PlPlayerController.getPlayerStatusIfExists()?.isPlaying != true) {
+        playbackState.add(
+          playbackState.value.copyWith(processingState: .ready, playing: false),
+        );
+      }
     }
   }
 

@@ -558,14 +558,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   static void setPlayCallBack(
     PlayCallback? playCallBack, {
     PlayOwner? playOwner,
+    ValueGetter<bool>? isPreparing,
   }) {
     _playCallBack = playCallBack;
     _playOwner = playOwner;
+    _isPreparing = isPreparing;
   }
 
   static PlayOwner? _playOwner;
   static PlayOwner? get playOwner => _playOwner;
   static PlayCallback? _playCallBack;
+
+  /// 播放页是否正在取接着要播放的：换视频、直播重连
+  static ValueGetter<bool>? _isPreparing;
 
   static Future<void>? playIfExists() {
     return _playCallBack?.call();
@@ -1018,14 +1023,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void _updatePlaybackState({Duration? position, String? debugLabel}) {
-    videoPlayerServiceHandler?.onUpdateState(
-      playerStatus,
-      isBuffering.value,
-      isLive,
-      position: position ?? _videoPlayerController!.state.position,
-      speed: playbackSpeed,
-      debugLabel: debugLabel,
-    );
+    if (!playerStatus.isPlaying &&
+        (_processing || (_isPreparing?.call() ?? false))) {
+      // 接着还要播放，先不报告停止，播不了再报告。报告停止后媒体服务会退出前台，
+      // 而 Android 12 起应用在后台时不能再进入前台，接着播放时随时可能被系统冻结或结束
+      _startWakeLockTimer();
+    } else {
+      videoPlayerServiceHandler?.onUpdateState(
+        playerStatus,
+        isBuffering.value,
+        isLive,
+        position: position ?? _videoPlayerController!.state.position,
+        speed: playbackSpeed,
+        debugLabel: debugLabel,
+      );
+    }
     _updateIOSPip(position);
   }
 
