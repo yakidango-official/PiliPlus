@@ -607,6 +607,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return null;
   }
 
+  static void updatePlaybackStateIfExists() {
+    _instance?._updatePlaybackState();
+  }
+
   static Future<void>? seekToIfExists(Duration position) {
     return _instance?.seekTo(position);
   }
@@ -720,6 +724,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   bool _processing = false;
   bool get processing => _processing;
+
+  /// 正在播放，或者打开后就播放
+  bool get willPlay =>
+      _processing ? _autoPlay : _videoPlayerController?.state.playing ?? false;
+
+  /// 从点开算起，800 毫秒后还没播出来，才显示加载中，免得一闪而过
+  final RxBool isOpening = false.obs;
+  Timer? _openingTimer;
+  void onOpening() {
+    isOpening.value = true;
+    _openingTimer?.cancel();
+    _openingTimer = Timer(
+      const Duration(milliseconds: 800),
+      () => isOpening.value = false,
+    );
+  }
 
   // offline
   bool get isFileSource => dataSource is FileSource;
@@ -959,23 +979,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       else
         ...buffer,
       'video-rotate': ?rotate?.toString(),
+      // 不然 mpv 会把 [switchAudio] 选的是第几条音轨带到下一个视频
+      'aid': 'auto',
     };
 
-    String video = dataSource.videoSource;
-    if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
-      if (onlyPlayAudio.value) {
-        video = audio;
-      } else {
-        // dely_open need provide length
-        video =
-            ('edl://'
-            '!no_chapters;'
-            // '!delay_open,media_type=video;'
-            '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
-            '!new_stream;!no_chapters;'
-            // '!delay_open,media_type=audio;'
-            '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
-      }
+    final video = _uriOf(dataSource);
+    if (dataSource.audioSource?.isNotEmpty == true) {
       audioFilterExtras(volume, map: extras);
     }
 
@@ -995,6 +1004,36 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ),
       play: false,
     );
+  }
+
+  /// 交给播放器打开的地址
+  String _uriOf(DataSource dataSource) {
+    final video = dataSource.videoSource;
+    if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
+      if (onlyPlayAudio.value) return audio;
+      // dely_open need provide length
+      return 'edl://'
+          '!no_chapters;'
+          // '!delay_open,media_type=video;'
+          '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
+          '!new_stream;!no_chapters;'
+          // '!delay_open,media_type=audio;'
+          '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio';
+    }
+    return video;
+  }
+
+  /// 播放中换成 [audio] 这条音轨，画面不停
+  Future<void>? switchAudio(String audio) {
+    final player = _videoPlayerController;
+    if (player == null || player.current.isEmpty) return null;
+    dataSource = NetworkSource(
+      videoSource: dataSource.videoSource,
+      audioSource: audio,
+    );
+    // 重新加载时用它
+    player.current.last = player.current.last.copyWith(uri: _uriOf(dataSource));
+    return player.command(['audio-add', audio, 'select']);
   }
 
   /// 播放进度。还没加载出来时播放器给出的是 0，这时取打开时指定的起点
@@ -1650,6 +1689,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void removeStatusLister(ValueChanged<PlayerStatus> listener) =>
       _statusListeners.remove(listener);
 
+  /// 上报过的播放进度，秒，播完的是 -1
+  static final _reportedProgress = <int, int>{};
+
+  /// 刚才看到哪里，毫秒，播完的是 0。没有上报过时返回 null
+  static int? reportedProgress(int cid) => switch (_reportedProgress[cid]) {
+    null => null,
+    final progress => max(progress, 0) * 1000,
+  };
+
   // 记录播放记录
   Future<void>? makeHeartBeat(
     int progress, {
@@ -1671,10 +1719,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     Future<void> send() {
+      cid ??= this.cid;
+      _reportedProgress[cid] = progress;
       return VideoHttp.heartBeat(
         aid: aid ?? _aid,
         bvid: bvid ?? _bvid,
-        cid: cid ?? this.cid,
+        cid: cid,
         progress: progress,
         epid: epid ?? _epid,
         seasonId: seasonId ?? _seasonId,
@@ -1767,6 +1817,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       IOSPipHelper.dispose();
     }
     _timer?.cancel();
+    _openingTimer?.cancel();
     // _position.close();
     // _playerEventSubs?.cancel();
     // _sliderPosition.close();

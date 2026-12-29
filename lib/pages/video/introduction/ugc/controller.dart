@@ -650,9 +650,15 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     }
   }
 
-  /// 列表循环或者顺序播放时，自动播放下一个
   @override
-  bool nextPlay({bool skipPart = false}) {
+  void preloadNext() {
+    // 换视频后，简介加载完才知道有没有分P、合集
+    if (videoDetail.value.aid == aid) nextPlay(preload: true);
+  }
+
+  /// 列表循环或者顺序播放时，自动播放下一个。[preload] 时只提前取，不播放
+  @override
+  bool nextPlay({bool skipPart = false, bool preload = false}) {
     try {
       final List<BaseEpisodeItem> episodes = <BaseEpisodeItem>[];
       bool isPart = false;
@@ -676,12 +682,13 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
       if (episodes.isEmpty) {
         if (playRepeat == PlayRepeat.listCycle) {
+          if (preload) return false;
           videoDetailCtr.plPlayerController.play(repeat: true);
           return true;
         }
         if (playRepeat == PlayRepeat.autoPlayRelated &&
             videoDetailCtr.plPlayerController.showRelatedVideo) {
-          return playRelated();
+          return playRelated(preload: preload);
         }
         return false;
       }
@@ -691,7 +698,8 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
       int nextIndex = currIndex + 1;
 
-      if (!isPart &&
+      if (!preload &&
+          !isPart &&
           videoDetailCtr.isPlayAll &&
           currIndex == episodes.length - 2) {
         videoDetailCtr.getMediaList();
@@ -701,14 +709,14 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       if (nextIndex >= episodes.length) {
         if (isPart &&
             (videoDetailCtr.isPlayAll || videoDetail.ugcSeason != null)) {
-          return nextPlay(skipPart: true);
+          return nextPlay(skipPart: true, preload: preload);
         }
 
         if (playRepeat == PlayRepeat.listCycle) {
           nextIndex = 0;
         } else if (playRepeat == PlayRepeat.autoPlayRelated &&
             videoDetailCtr.plPlayerController.showRelatedVideo) {
-          return playRelated();
+          return playRelated(preload: preload);
         } else {
           return false;
         }
@@ -724,7 +732,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       }
 
       if (cid != this.cid.value) {
-        onChangeEpisode(episodes[nextIndex]);
+        _changeEpisode(episodes[nextIndex], preload: preload);
         return true;
       } else {
         return false;
@@ -734,33 +742,51 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     }
   }
 
-  bool playRelated() {
+  void _changeEpisode(BaseEpisodeItem episode, {required bool preload}) {
+    if (preload) {
+      videoDetailCtr.preloadNext(cid: episode.cid!, bvid: episode.bvid);
+    } else {
+      onChangeEpisode(episode);
+    }
+  }
+
+  bool playRelated({bool preload = false}) {
     RelatedController relatedCtr;
     if (Get.isRegistered<RelatedController>(tag: heroTag)) {
       relatedCtr = Get.find<RelatedController>(tag: heroTag);
+      // 换视频后，加载完之前还是上一个视频的
+      if (preload && relatedCtr.isLoading) return false;
     } else {
-      relatedCtr = Get.put(RelatedController(autoQuery: false), tag: heroTag);
-      isLoadingNext = true;
-      relatedCtr.queryData().whenComplete(() {
-        isLoadingNext = false;
-        playRelated();
-      });
+      relatedCtr = Get.put(
+        RelatedController(autoQuery: false, bvid: bvid),
+        tag: heroTag,
+      );
+      final query = relatedCtr.queryData();
+      // 提前取时没有相关推荐就先加载，加载完再取
+      if (!preload) {
+        isLoadingNext = true;
+        query.whenComplete(() {
+          isLoadingNext = false;
+          playRelated();
+        });
+      }
       return false;
     }
 
     if (relatedCtr.loadingState.value case Success(:final response)) {
       final firstItem = response?.firstOrNull;
       if (firstItem == null) {
-        SmartDialog.showToast('暂无相关视频，停止连播');
+        if (!preload) SmartDialog.showToast('暂无相关视频，停止连播');
         return false;
       }
-      onChangeEpisode(
+      _changeEpisode(
         BaseEpisodeItem(
           aid: firstItem.aid,
           bvid: firstItem.bvid,
           cid: firstItem.cid,
           cover: firstItem.cover,
         ),
+        preload: preload,
       );
       return true;
     }

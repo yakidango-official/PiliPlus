@@ -65,12 +65,19 @@ enum AudioNormalization {
 }
 
 mixin AudioNormalizationMixin {
+  static bool get isEnabled =>
+      Platform.isAndroid && Pref.audioNormalization != '0';
+
   late final _audioNormalization = Pref.audioNormalization;
-  late final enableAudioNormalization =
-      Platform.isAndroid && _audioNormalization != '0';
+  late final enableAudioNormalization = isEnabled;
   late final _param = AudioNormalization.getParamFromConfig(
     _audioNormalization,
   );
+
+  /// 是否要按接口给出的响度设置
+  late final needsVolume =
+      enableAudioNormalization &&
+      _param.contains(AudioNormalization.loudnormRegExp);
 
   static const _kNormalizationKey = 'lavfi-complex';
 

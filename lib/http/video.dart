@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
@@ -9,6 +10,7 @@ import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
+import 'package:PiliPlus/models/common/audio_normalization.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/models/model_hot_video_item.dart';
@@ -27,11 +29,15 @@ import 'package:PiliPlus/models_new/video/video_note_list/data.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/data.dart';
 import 'package:PiliPlus/models_new/video/video_relation/data.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
+import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/app_sign.dart';
+import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/recommend_filter.dart';
 import 'package:PiliPlus/utils/reply_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
@@ -133,6 +139,36 @@ abstract final class VideoHttp {
     return false;
   }
 
+  /// 列表随带的播放地址能否用来开播：点开后要自动播放；能看的画质要和 playurl 的一样，
+  /// 即用的是同一个账号，也没有免登录看 1080P
+  static bool get canUseCardPlayUrl =>
+      Pref.preload &&
+      Pref.autoPlayEnable &&
+      (Accounts.video.isLogin || !Pref.p1080) &&
+      Accounts.get(.recommend) == Accounts.video &&
+      Accounts.main == Accounts.video;
+
+  /// 让 App 接口的列表随带播放地址，按用户自己的画质取，点开就能用
+  static Future<Map<String, Object>> cardPlayArgs() async {
+    if (!canUseCardPlayUrl) return const {};
+    // 点开时马上要用
+    CdnSource.ensureStarted();
+    final isCellular =
+        (PlatformUtils.isMobile || Platform.isLinux) &&
+        !await ConnectivityUtils.isWiFi;
+    return {
+      'qn':
+          PlPlayerController.instance?.cacheVideoQa ??
+          (isCellular ? Pref.defaultVideoQaCellular : Pref.defaultVideoQa),
+      'fnval': 4048,
+      'fnver': 0,
+      'fourk': 1,
+      'force_host': 2,
+      'https_url_req': 1,
+      'voice_balance': AudioNormalizationMixin.isEnabled ? 1 : 0,
+    };
+  }
+
   // 添加额外的loginState变量模拟未登录状态
   static Future<LoadingState<List<RcmdVideoItemAppModel>>> rcmdVideoListApp({
     required int freshIdx,
@@ -165,6 +201,7 @@ abstract final class VideoHttp {
       'splash_id': '',
       'statistics': Constants.statisticsApp,
       'voice_balance': 0,
+      ...await cardPlayArgs(),
     };
     final res = await Request().get(
       Api.recommendListApp,

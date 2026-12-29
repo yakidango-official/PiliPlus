@@ -493,6 +493,9 @@ abstract final class Pref {
   static bool get preInitPlayer =>
       _setting.get(SettingBoxKey.preInitPlayer, defaultValue: false);
 
+  static bool get preload =>
+      _setting.get(SettingBoxKey.preload, defaultValue: true);
+
   static bool get mainTabBarView =>
       _setting.get(SettingBoxKey.mainTabBarView, defaultValue: false);
 

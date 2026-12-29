@@ -1,8 +1,11 @@
+import 'dart:convert' show jsonDecode;
 import 'dart:math' show max, min, pow;
 
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
+import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 
 class PlayUrlModel {
@@ -56,6 +59,78 @@ class PlayUrlModel {
   String? curLanguage;
   Language? language;
   List<SegmentItemModel>? clipInfoList;
+
+  /// 是否来自 [fromCard]，它的地址要用 App 的请求头
+  bool isCard = false;
+
+  /// 列表随带的播放地址（卡片链接里的 player_preload）。列出了视频的所有画质，但只带一两种的地址：
+  /// 登录后是能看的最高的，和建议先用来开播的 [quality]；没登录时是 480P，有时还有 720P。
+  /// 不是 [cid] 的、过期的都不用
+  @pragma('vm:notify-debugger-on-exception')
+  static PlayUrlModel? fromCard(String uri, int cid) {
+    try {
+      final params = Uri.parse(uri).queryParameters;
+      final preload = params['player_preload'];
+      if (preload == null) return null;
+      final Map<String, dynamic> json = jsonDecode(preload);
+      final int expireTime = json['expire_time'];
+      if (json['cid'] != cid ||
+          expireTime * 1000 < DateTime.now().millisecondsSinceEpoch) {
+        return null;
+      }
+      final int quality = json['quality'];
+      final List parts = json['file_info']['$quality']['infos'];
+      final data = PlayUrlModel.fromJson({
+        ...json,
+        // 只从带了地址的里面选
+        'accept_quality': null,
+        'support_formats': json['accept_formats'],
+        'timelength': [for (final e in parts) e['timelength'] as int].sum,
+        'last_play_time': int.tryParse(params['history_progress'] ?? ''),
+      });
+      final dimension = uri.dimension!;
+      final videos = data.dash!.video!;
+      for (final video in videos) {
+        video
+          ..codecs = switch (video.codecid) {
+            13 => 'av01',
+            12 => 'hev1',
+            _ => 'avc1',
+          }
+          ..width = dimension.width
+          ..height = dimension.height;
+        final format = data.supportFormats!.firstWhere(
+          (e) => e.quality == video.id,
+        );
+        (format.codecs ??= []).add(video.codecs!);
+      }
+      return videos.isEmpty ? null : (data..isCard = true);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 只用接口会选的画质：设置的 [maxQuality] 以内最高的，没登录最高 480P，
+  /// 不是大会员最高 1080P。没带时返回 null，比它高的去掉
+  PlayUrlModel? limitQuality(
+    int maxQuality, {
+    required bool isLogin,
+    required bool isVip,
+  }) {
+    final limit = !isLogin
+        ? VideoQuality.clear480.code
+        : isVip
+        ? maxQuality
+        : VideoQuality.high1080.code;
+    final best = supportFormats!
+        .map((e) => e.quality!)
+        .where((e) => e <= min(limit, maxQuality))
+        .maxOrNull;
+    final videos = dash!.video!;
+    if (!videos.any((e) => e.id == best)) return null;
+    videos.removeWhere((e) => e.id > best!);
+    return this;
+  }
 
   @pragma('vm:notify-debugger-on-exception')
   int get missingVideoQualityBelowHighest {

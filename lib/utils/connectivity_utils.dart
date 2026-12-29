@@ -23,6 +23,11 @@ abstract final class ConnectivityUtils {
     }
   }
 
+  /// 同 [isWiFi]，不用等。监听过 [onSwitched] 才知道，Linux 上总是不知道
+  static bool? get isWiFiNow => PlatformUtils.isMobile
+      ? _current?.contains(ConnectivityResult.wifi)
+      : null;
+
   static Future<bool> get isWiFi async {
     try {
       if (Platform.isLinux) {

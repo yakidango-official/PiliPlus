@@ -71,6 +71,9 @@ abstract class CommonIntroController extends GetxController
   /// 播完了，正在加载接着要播放的是哪个
   bool isLoadingNext = false;
 
+  /// 提前取 [nextPlay] 要播放的。还没加载出来时不取，之后会再调用
+  void preloadNext() {}
+
   void actionShareVideo(BuildContext context);
 
   void onChangeEpisode(BaseEpisodeItem episode);

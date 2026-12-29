@@ -1890,9 +1890,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         ],
 
         Obx(() {
-          if (plPlayerController.dataStatus.loading ||
-              (plPlayerController.isBuffering.value &&
-                  plPlayerController.playerStatus.isPlaying)) {
+          if (!plPlayerController.isOpening.value &&
+              (plPlayerController.dataStatus.loading ||
+                  (plPlayerController.isBuffering.value &&
+                      plPlayerController.playerStatus.isPlaying))) {
             return Center(
               child: GestureDetector(
                 onTap: plPlayerController.refreshPlayer,

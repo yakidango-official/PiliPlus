@@ -69,6 +69,7 @@ class VideoCardHMemberVideo extends StatelessWidget {
                     cover: videoItem.cover,
                     title: videoItem.title,
                     dimension: dimension,
+                    extraArguments: {'uri': ?videoItem.uri},
                   );
                 },
             child: Padding(

@@ -7,6 +7,7 @@ import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/error_msg.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/member/archive_order_type_app.dart';
 import 'package:PiliPlus/models/common/member/archive_order_type_web.dart';
 import 'package:PiliPlus/models/common/member/archive_sort_type_app.dart';
@@ -148,6 +149,8 @@ abstract final class MemberHttp {
       'include_cursor': ?includeCursor,
       'statistics': Constants.statisticsApp,
       'vmid': mid,
+      if (type case .video || .season || .series)
+        ...await VideoHttp.cardPlayArgs(),
     };
     final res = await Request().get(
       type.api,
@@ -265,6 +268,7 @@ abstract final class MemberHttp {
       'from_view_aid': ?fromViewAid,
       'statistics': Constants.statisticsApp,
       'vmid': mid,
+      ...await VideoHttp.cardPlayArgs(),
     };
     final res = await Request().get(
       Api.space,

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert' show utf8, jsonDecode;
 import 'dart:io' show Platform, File;
+import 'dart:math' show min;
 
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/modal_bottom_sheet_layout.dart';
@@ -71,7 +72,7 @@ import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show Options;
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart'
     show ExtendedNestedScrollViewState, NestedScrollPosition;
-import 'package:flutter/foundation.dart' show kDebugMode, compute;
+import 'package:flutter/foundation.dart' show kDebugMode, compute, listEquals;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:get/get.dart';
@@ -143,6 +144,17 @@ class VideoDetailController extends GetxController
 
   /// 正在播放的流，[videoUrl]、[audioUrl] 是它的 cdn:// 地址
   CdnSession? _cdnSession;
+
+  /// 开播后换上的音轨，见 [_supplement]
+  CdnSession? _audioSession;
+
+  /// 用列表随带的地址开播后，还在请求的 playurl，见 [_supplement]
+  Future<LoadingState<PlayUrlModel>>? _playUrl;
+
+  /// 提前请求的下一个视频，见 [preloadNext]
+  ({int cid, Future<LoadingState<PlayUrlModel>> playUrl})? _next;
+  StreamSubscription<void>? _switchedListener;
+  VoidCallback? _cancelPreload;
   Duration? defaultST;
   Duration? playedTime;
   String playedTimePos(bool hasParams) {
@@ -721,14 +733,15 @@ class VideoDetailController extends GetxController
 
   void _closeTracks() {
     _cdnSession?.close();
-    _cdnSession = null;
+    _audioSession?.close();
+    _cdnSession = _audioSession = null;
   }
 
-  static CdnTrack _trackOf(BaseItem item) {
+  static CdnTrack _trackOf(BaseItem item, {bool isCard = false}) {
     final isAudio = item is AudioItem;
     return CdnTrack(
       VideoUtils.getCdnUrls(item.playUrls, isAudio: isAudio),
-      headers: playerHeaders(false),
+      headers: playerHeaders(isCard),
       file: Uri.parse(item.playUrls.first).pathSegments.last,
       bitrate: item.bandWidth ?? 0,
       isAudio: isAudio,
@@ -738,9 +751,10 @@ class VideoDetailController extends GetxController
     );
   }
 
+  /// 当前 [data] 里的 [video] 和 [audio]
   List<CdnTrack> _tracksOf(VideoItem video, AudioItem? audio) => [
-    _trackOf(video),
-    if (audio != null) _trackOf(audio),
+    _trackOf(video, isCard: data.isCard),
+    if (audio != null) _trackOf(audio, isCard: data.isCard),
   ];
 
   /// 重新请求 playurl，取同一画质、编码和音质的流
@@ -748,7 +762,9 @@ class VideoDetailController extends GetxController
     VideoItem video, [
     AudioItem? audio,
   ]) async {
-    final dash = (await _getVideoUrl(video.id)).dataOrNull?.dash;
+    // 列表随带的地址取不到时，playurl 已经在请求了
+    final playUrl = _playUrl ?? _getVideoUrl(video.id);
+    final dash = (await playUrl).dataOrNull?.dash;
     final newVideo = dash?.video?.firstWhereOrNull(
       (e) => e.id == video.id && e.codecid == video.codecid,
     );
@@ -764,6 +780,15 @@ class VideoDetailController extends GetxController
     );
     videoUrl = urls.first;
     audioUrl = audio == null ? '' : urls.last;
+  }
+
+  /// 画面还用已经打开的，只取 [audio]。[video] 是正在播的
+  void _openAudio(VideoItem video, AudioItem audio) {
+    _audioSession = CdnSource.open(
+      [_trackOf(audio)],
+      onRenew: () async => (await _renewDash(video, audio))?.sublist(1),
+    );
+    audioUrl = _audioSession!.urls.single;
   }
 
   /// 单独取 [video] 的画面，用于动态截图。[CdnSource] 没能启动时返回 null
@@ -807,11 +832,143 @@ class VideoDetailController extends GetxController
     audioUrl = '';
   }
 
-  Future<void>? initPlayerIfNeeded(bool autoFullScreenFlag) {
-    // 播放器由所有视频页共用，本页已关闭或被其他视频页盖住时不再初始化，
-    // 返回本页时由 didPopNext 重新初始化
+  /// 列表随带的播放地址。接口建议先播低画质再换成最高的，但 mpv 换画质时画面会停，
+  /// 所以直接播最高的，没带时不用
+  PlayUrlModel? _takeCard() {
+    final String? uri = args.remove('uri');
+    if (uri == null || !VideoHttp.canUseCardPlayUrl) return null;
+    return PlayUrlModel.fromCard(uri, cid.value)?.limitQuality(
+      plPlayerController.cacheVideoQa!,
+      isLogin: isLoginVideo,
+      isVip: Accounts.isVideoVip,
+    );
+  }
+
+  /// 先取列表随带的地址的开头，playurl 返回后打开同一个文件时接着用
+  void _preloadCard(PlayUrlModel card) {
+    final (video, _, audio) = _selectStreams(card);
+    _cancelPreload = CdnSource.preload([
+      _trackOf(video, isCard: true),
+      if (audio != null) _trackOf(audio, isCard: true),
+    ]);
+  }
+
+  /// 列表随带了播放地址时直接开播，不等 playurl。
+  /// 从刚才看到的地方开始，刚才没看过时从列表给出的地方开始
+  void _openCard(
+    PlayUrlModel card,
+    Future<LoadingState<PlayUrlModel>> playUrl,
+  ) {
+    data = card;
+    volume = card.volume;
+    _playUrl = playUrl;
+    defaultST = Duration(
+      milliseconds:
+          args.remove('progress') ??
+          PlPlayerController.reportedProgress(cid.value) ??
+          card.lastPlayTime,
+    );
+    final audio = _selectDash();
+    _openDash(firstVideo, audio);
+    _prepareTracks();
+  }
+
+  /// playurl 返回后补上其余的信息，不中断播放。有更高的音质时只换音轨，画面不停
+  Future<void> _supplement(Future<LoadingState<PlayUrlModel>> playUrl) async {
+    final result = await playUrl;
+    // 已经退出、换了视频，或者重新请求过
+    if (isClosed || _playUrl != playUrl) return;
+    _playUrl = null;
+
+    bool needsOpen = false;
+    bool needsAudio = false;
+    final response = result.dataOrNull;
+    if (response?.dash?.video?.isNotEmpty == true) {
+      _setData(response!);
+      final audio = _selectDash();
+      final oldFiles = _cdnSession?.files;
+      final files = [
+        for (final track in _tracksOf(firstVideo, audio)) track.file,
+      ];
+      if (!listEquals(oldFiles, files)) {
+        // 音量均衡的滤镜接在打开时的音轨上，换不了
+        needsAudio =
+            audio != null &&
+            oldFiles?.length == 2 &&
+            oldFiles!.first == files.first &&
+            !plPlayerController.enableAudioNormalization;
+        if (needsAudio) {
+          _openAudio(firstVideo, audio);
+        } else {
+          needsOpen = true;
+          _openDash(firstVideo, audio);
+        }
+      }
+    } else if (result is Error) {
+      result.toast();
+    }
+
+    // 不在用时，返回本页会重新打开
+    if (!_isUsingPlayer) return;
+    if (needsOpen) {
+      playedTime = plPlayerController.currentPosition;
+      playerInit(autoplay: plPlayerController.willPlay);
+      return;
+    }
+    if (needsAudio) plPlayerController.switchAudio(audioUrl!);
+    if (vttSubtitlesIndex.value == -1) _queryPlayInfo();
+  }
+
+  /// 先请求下一个视频的播放信息；当前视频都取完后，再取它的开头，最多 1 分钟
+  Future<void> preloadNext({required int cid, String? bvid, int? epId}) async {
+    if (cid == this.cid.value || cid == _next?.cid) return;
+    final playUrl = _queryPlayUrl(cid: cid, bvid: bvid, epId: epId);
+    _next = (cid: cid, playUrl: playUrl);
+    _switchedListener ??= ConnectivityUtils.onSwitched.listen(
+      (_) => _next = null,
+    );
+
+    final data = (await playUrl).dataOrNull;
+    if (data?.dash?.video?.isNotEmpty != true || _next?.playUrl != playUrl) {
+      return;
+    }
+    final (video, _, audio) = _selectStreams(data!);
+    final tracks = [
+      if (audio == null || !plPlayerController.onlyPlayAudio.value)
+        _trackOf(video),
+      if (audio != null) _trackOf(audio),
+    ];
+    // 播放器打开后自己也只缓冲这么多
+    final bufferSeconds = min(
+      Pref.bufferSec,
+      Pref.bufferSize * 0x100000 * 8 / tracks.map((e) => e.bitrate).sum,
+    );
+    _cancelPreload = CdnSource.preload(
+      tracks,
+      // 有播放进度时会跳过去，只要第一段
+      length: data.lastPlayTime > 0
+          ? Duration.zero
+          : Duration(seconds: min(60, bufferSeconds.toInt())),
+      whenIdle: true,
+    );
+  }
+
+  /// 回到前台后，放弃 [preloadNext] 提前取的，它只为后台接着播放准备
+  void cancelNext() {
+    if (_next == null) return;
+    _next = null;
+    _cancelPreload?.call();
+  }
+
+  /// 播放器由所有视频页共用，本页已关闭或被其他视频页盖住时不再用它，
+  /// 返回本页时由 didPopNext 重新初始化
+  bool get _isUsingPlayer {
     final owner = PlPlayerController.playOwner?.tag;
-    if (isClosed || (owner != null && owner != heroTag)) return null;
+    return !isClosed && (owner == null || owner == heroTag);
+  }
+
+  Future<void>? initPlayerIfNeeded(bool autoFullScreenFlag) {
+    if (!_isUsingPlayer) return null;
 
     if (_autoPlay.value ||
         (plPlayerController.preInitPlayer && !plPlayerController.processing) &&
@@ -832,6 +989,7 @@ class VideoDetailController extends GetxController
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
+    if (!isQuerying) plPlayerController.onOpening();
     _prepareTracks();
     await plPlayerController.setDataSource(
       isFileSource
@@ -869,7 +1027,8 @@ class VideoDetailController extends GetxController
     }
 
     if (!isFileSource) {
-      if (vttSubtitlesIndex.value == -1) {
+      // 返回的内容要对照视频信息来用，和 playurl 一起请求时它多半还没取到
+      if (vttSubtitlesIndex.value == -1 && _playUrl == null) {
         _queryPlayInfo();
       }
 
@@ -895,27 +1054,102 @@ class VideoDetailController extends GetxController
     queryVideoUrl(fromReset: true);
   }
 
-  Future<LoadingState<PlayUrlModel>> _getVideoUrl(int quality) {
+  /// 没有给出 [cid] 时是当前视频
+  Future<LoadingState<PlayUrlModel>> _getVideoUrl(
+    int quality, {
+    int? cid,
+    String? bvid,
+    int? epId,
+  }) {
     return VideoHttp.videoUrl(
-      cid: cid.value,
-      bvid: bvid,
+      cid: cid ?? this.cid.value,
+      bvid: bvid ?? this.bvid,
       qn: quality,
-      epid: epId,
+      epid: epId ?? this.epId,
       seasonId: seasonId,
       tryLook: plPlayerController.tryLook,
       videoType: _actualVideoType ?? videoType,
-      language: currLang.value,
+      language: cid == null ? currLang.value : null,
       voiceBalance: plPlayerController.enableAudioNormalization,
     );
   }
 
-  Future<void> _supplementVideoQualities() async {
-    final quality = data.missingVideoQualityBelowHighest;
-    if (quality == -1) return;
-    final result = await _getVideoUrl(quality);
-    if (result case Success(:final response)) {
-      data.dash!.video!.merge(response.dash?.video);
+  Future<LoadingState<PlayUrlModel>> _queryPlayUrl({
+    int? cid,
+    String? bvid,
+    int? epId,
+  }) async {
+    Future<LoadingState<PlayUrlModel>> query(int quality) =>
+        _getVideoUrl(quality, cid: cid, bvid: bvid, epId: epId);
+    final result = await query(VideoQuality.hdrVivid.code);
+    if (result case Success(response: final data)) {
+      final quality = data.missingVideoQualityBelowHighest;
+      if (quality != -1) {
+        final other = (await query(quality)).dataOrNull;
+        data.dash!.video!.merge(other?.dash?.video);
+      }
     }
+    return result;
+  }
+
+  /// 按画质、编码、音质的设置选出要播放的
+  (VideoItem, VideoDecodeFormatType, AudioItem?) _selectStreams(
+    PlayUrlModel data,
+  ) {
+    final (_, _, decodeFormat, video) = VideoUtils.findTargetVideo(
+      data.dash!.video!,
+      plPlayerController.cacheVideoQa!,
+      data.acceptQuality,
+      data.supportFormats!,
+      preferCodecs,
+    );
+    final audioList = data.dash!.audio;
+    final audio = audioList == null || audioList.isEmpty
+        ? null
+        : VideoUtils.findTargetAudio(
+            audioList,
+            plPlayerController.cacheAudioQa,
+          );
+    return (video, decodeFormat, audio);
+  }
+
+  /// 从 [data] 里选出要播放的，返回音频
+  AudioItem? _selectDash() {
+    final (video, decodeFormat, audio) = _selectStreams(data);
+    firstVideo = video;
+    currentDecodeFormats = decodeFormat;
+    currentVideoQa.value = VideoQuality.fromCode(video.id);
+    if (audio != null) {
+      currentAudioQa = AudioQuality.fromCode(audio.id);
+    }
+    return audio;
+  }
+
+  void _setData(PlayUrlModel response) {
+    data = response;
+
+    languages.value = data.language?.items;
+    currLang.value = data.curLanguage;
+
+    volume = data.volume;
+
+    if (data.acceptDesc?.contains('试看') == true) {
+      SmartDialog.showToast(
+        '该视频为专属视频，仅提供试看',
+        displayTime: const Duration(seconds: 3),
+      );
+    }
+  }
+
+  /// 优先用 [preloadNext] 提前请求的
+  Future<LoadingState<PlayUrlModel>> _takePlayUrl() async {
+    final next = _next;
+    _next = null;
+    if (next?.cid == cid.value) {
+      final result = await next!.playUrl;
+      if (result.isSuccess) return result;
+    }
+    return _queryPlayUrl();
   }
 
   Volume? volume;
@@ -946,7 +1180,8 @@ class VideoDetailController extends GetxController
       querySponsorBlock(bvid: bvid, cid: cid.value);
     }
     if (PlatformUtils.isMobile || Platform.isLinux) {
-      final isWiFi = await ConnectivityUtils.isWiFi;
+      final isWiFi =
+          ConnectivityUtils.isWiFiNow ?? await ConnectivityUtils.isWiFi;
       if (plPlayerController.cacheVideoQa == null) {
         plPlayerController
           ..cacheVideoQa = isWiFi
@@ -958,19 +1193,29 @@ class VideoDetailController extends GetxController
       }
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
-
-    final sourceStarted = CdnSource.ensureStarted();
-    final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
-    await sourceStarted;
+    _playUrl = null;
+    final playUrl = _takePlayUrl();
+    final card = _takeCard();
+    if (!CdnSource.isStarted) await CdnSource.ensureStarted();
+    bool isCardOpened = false;
+    if (card != null && CdnSource.isStarted) {
+      isCardOpened = card.volume != null || !plPlayerController.needsVolume;
+      // 打开时就要按响度设置，列表多半不带，等 playurl 给出
+      isCardOpened ? _openCard(card, playUrl) : _preloadCard(card);
+    }
+    // 上面在构建页面时就开始取了，下面要更新界面，等构建完
+    await null;
+    plPlayerController.onOpening();
+    if (isCardOpened) {
+      _setVideoHeight();
+      await initPlayerIfNeeded(autoFullScreenFlag);
+      _supplement(playUrl);
+      return;
+    }
+    final result = await playUrl;
 
     if (result case Success(:final response)) {
-      data = response;
-      if (data.dash != null) await _supplementVideoQualities();
-
-      languages.value = data.language?.items;
-      currLang.value = data.curLanguage;
-
-      volume = data.volume;
+      _setData(response);
 
       if (!fromReset) {
         final progress = args.remove('progress');
@@ -988,12 +1233,6 @@ class VideoDetailController extends GetxController
         }
       }
 
-      if (data.acceptDesc?.contains('试看') == true) {
-        SmartDialog.showToast(
-          '该视频为专属视频，仅提供试看',
-          displayTime: const Duration(seconds: 3),
-        );
-      }
       final dash = data.dash;
       if (dash == null) {
         if (data.durl case final durl?) {
@@ -1035,33 +1274,8 @@ class VideoDetailController extends GetxController
         );
         return;
       }
-      final cacheVideoQa = plPlayerController.cacheVideoQa!;
-      final (
-        int targetQuality,
-        FormatItem targetFormat,
-        VideoDecodeFormatType targetDecode,
-        VideoItem targetVideo,
-      ) = VideoUtils.findTargetVideo(
-        video,
-        cacheVideoQa,
-        response.acceptQuality,
-        response.supportFormats!,
-        preferCodecs,
-      );
-      firstVideo = targetVideo;
-      currentDecodeFormats = targetDecode;
-      currentVideoQa.value = VideoQuality.fromCode(targetQuality);
+      final firstAudio = _selectDash();
       _setVideoHeight();
-
-      AudioItem? firstAudio;
-      final audioList = dash.audio;
-      if (audioList != null && audioList.isNotEmpty) {
-        firstAudio = VideoUtils.findTargetAudio(
-          audioList,
-          plPlayerController.cacheAudioQa,
-        );
-        currentAudioQa = AudioQuality.fromCode(firstAudio.id);
-      }
       _openDash(firstVideo, firstAudio);
       await initPlayerIfNeeded(autoFullScreenFlag);
     } else {
@@ -1344,6 +1558,9 @@ class VideoDetailController extends GetxController
   void onClose() {
     cid.close();
     _closeTracks();
+    _next = null;
+    _cancelPreload?.call();
+    _switchedListener?.cancel();
     if (isFileSource) {
       cacheLocalProgress();
     }
@@ -1368,6 +1585,7 @@ class VideoDetailController extends GetxController
     defaultST = null;
     videoUrl = null;
     audioUrl = null;
+    _playUrl = null;
     _closeTracks();
 
     // danmaku

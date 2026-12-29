@@ -134,6 +134,13 @@ List<SettingsModel> get playSettings => [
     defaultVal: false,
   ),
   const SwitchModel(
+    title: '预加载',
+    subtitle: '自动播放时，用列表随带的地址直接开播（未登录时要关闭「免登录1080P」）；后台连播时，提前取下一个的开头',
+    leading: Icon(Icons.downloading_outlined),
+    setKey: SettingBoxKey.preload,
+    defaultVal: true,
+  ),
+  const SwitchModel(
     title: '滑动跳转预览视频缩略图',
     leading: Icon(Icons.preview_outlined),
     setKey: SettingBoxKey.showSeekPreview,

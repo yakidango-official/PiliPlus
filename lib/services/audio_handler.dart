@@ -188,6 +188,9 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     if (!mediaItem.isClosed) mediaItem.add(newMediaItem);
   }
 
+  /// 视频先开播，它的信息还没取到时收到过状态。取到后再报告，否则媒体服务不会启动
+  bool _isPending = false;
+
   Duration? _lastPos;
   _StatusConfig? _lastConfig;
   void onUpdateState(
@@ -198,7 +201,9 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     required double speed,
     String? debugLabel,
   }) {
-    if (!enableBackgroundPlay || _item.isEmpty) {
+    if (!enableBackgroundPlay) return;
+    if (_item.isEmpty) {
+      _isPending = true;
       return;
     }
 
@@ -392,6 +397,10 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     }
     _item.add(mediaItem);
     setMediaItem(mediaItem);
+    if (_isPending) {
+      _isPending = false;
+      PlPlayerController.updatePlaybackStateIfExists();
+    }
   }
 
   void onVideoDetailDispose(String herotag) {
@@ -422,6 +431,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     if (!enableBackgroundPlay) return;
     mediaItem.add(null);
     _item.clear();
+    _isPending = false;
     _lastPos = null;
     _lastConfig = null;
     /**

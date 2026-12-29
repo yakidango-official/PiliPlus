@@ -58,6 +58,7 @@ class VideoCardVMemberHome extends StatelessWidget {
             cover: videoItem.cover,
             title: videoItem.title,
             dimension: dimension ?? videoItem.uri?.dimension,
+            extraArguments: {'uri': ?videoItem.uri},
           );
         }
         break;

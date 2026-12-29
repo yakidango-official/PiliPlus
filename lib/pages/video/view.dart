@@ -77,6 +77,7 @@ import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -192,7 +193,55 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   }
 
   void positionListener(Duration position) {
-    videoDetailController.playedTime = plPlayerController!.currentPosition;
+    final playedTime = plPlayerController!.currentPosition;
+    final isNewSecond =
+        playedTime?.inSeconds != videoDetailController.playedTime?.inSeconds;
+    videoDetailController.playedTime = playedTime;
+    if (isNewSecond) _preloadNext();
+  }
+
+  /// 在后台播放到最后 1 分钟时，提前取接着要播放的
+  void _preloadNext() {
+    final ctr = plPlayerController!;
+    if (WidgetsBinding.instance.lifecycleState != .paused ||
+        !Pref.preload ||
+        // 换视频时，打开新的之前还是上一个的进度
+        ctr.processing ||
+        ctr.cid != videoDetailController.cid.value ||
+        shutdownTimerService.isWaiting ||
+        _hasSteinChoices) {
+      return;
+    }
+    final state = ctr.videoPlayerController!.state;
+    // 还没加载出来时，时长是 0
+    if (state.duration == .zero ||
+        state.duration - state.position > const Duration(minutes: 1)) {
+      return;
+    }
+    switch (ctr.playRepeat) {
+      case PlayRepeat.listOrder:
+      case PlayRepeat.listCycle:
+      case PlayRepeat.autoPlayRelated:
+        introController.preloadNext();
+      case PlayRepeat.singleCycle:
+      case PlayRepeat.pause:
+    }
+  }
+
+  /// 互动视频播完后要选择
+  bool get _hasSteinChoices {
+    try {
+      return videoDetailController
+              .steinEdgeInfo
+              ?.edges
+              ?.questions
+              ?.firstOrNull
+              ?.choices
+              ?.isNotEmpty ==
+          true;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
@@ -200,6 +249,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     final isResume = state == .resumed;
     final ctr = videoDetailController.plPlayerController..visible = isResume;
     if (isResume) {
+      videoDetailController.cancelNext();
       if (!ctr.showDanmaku) {
         introController.startTimer();
         ctr.showDanmaku = true;
@@ -249,19 +299,10 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     }
 
     if (status.isCompleted) {
-      try {
-        if (videoDetailController
-                .steinEdgeInfo
-                ?.edges
-                ?.questions
-                ?.firstOrNull
-                ?.choices
-                ?.isNotEmpty ==
-            true) {
-          videoDetailController.showSteinEdgeInfo.value = true;
-          return;
-        }
-      } catch (_) {}
+      if (_hasSteinChoices) {
+        videoDetailController.showSteinEdgeInfo.value = true;
+        return;
+      }
 
       bool exitFlag = true;
 

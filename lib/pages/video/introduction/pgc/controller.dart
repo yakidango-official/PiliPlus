@@ -382,9 +382,13 @@ class PgcIntroController extends CommonIntroController {
     return true;
   }
 
-  /// 列表循环或者顺序播放时，自动播放下一个；自动连播时，播放相关视频
   @override
-  bool nextPlay() {
+  void preloadNext() => nextPlay(preload: true);
+
+  /// 列表循环或者顺序播放时，自动播放下一个；自动连播时，播放相关视频。
+  /// [preload] 时只提前取，不播放
+  @override
+  bool nextPlay({bool preload = false}) {
     try {
       final episodes = this.episodes;
 
@@ -402,7 +406,16 @@ class PgcIntroController extends CommonIntroController {
           return false;
         }
       }
-      onChangeEpisode(episodes[nextIndex]);
+      final episode = episodes[nextIndex];
+      if (preload) {
+        videoDetailCtr.preloadNext(
+          cid: episode.cid!,
+          bvid: episode.bvid,
+          epId: episode.epId ?? episode.id,
+        );
+      } else {
+        onChangeEpisode(episode);
+      }
       return true;
     } catch (_) {
       return false;
