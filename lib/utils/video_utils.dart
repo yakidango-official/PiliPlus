@@ -31,6 +31,16 @@ abstract final class VideoUtils {
     r'^https?://(?:(?:(?:\d{1,3}\.){3}\d{1,3}|[^/]+\.mcdn\.bilivideo\.(?:com|cn|net))(?:\:\d{1,5})?/v\d/resource)',
   );
 
+  /// 依次尝试的地址，前一个打不开才用下一个。
+  /// 先用设置的 CDN，再用接口给出的其他地址
+  static List<String> getCdnUrls(
+    Iterable<String> urls, {
+    bool isAudio = false,
+  }) {
+    final first = getCdnUrl(urls, isAudio: isAudio);
+    return [first, ...urls.where((url) => url != first)];
+  }
+
   static String getCdnUrl(
     Iterable<String> urls, {
     CDNService? defaultCDNService,

@@ -65,6 +65,19 @@ void main() {
     );
   });
 
+  test('other services try the configured CDN first, then the API URLs', () {
+    const urls = [mcdn, cosov, akamai];
+    VideoUtils.cdnService = CDNService.backupUrl;
+    expect(VideoUtils.getCdnUrls(urls), [cosov, mcdn, akamai]);
+
+    VideoUtils.cdnService = CDNService.ali;
+    final ali = Uri.parse(cosov).replace(host: CDNService.ali.host).toString();
+    expect(VideoUtils.getCdnUrls(urls), [ali, ...urls]);
+
+    VideoUtils.disableAudioCDN = true;
+    expect(VideoUtils.getCdnUrls(urls, isAudio: true), [cosov, mcdn, akamai]);
+  });
+
   test('other configured mirrors retain their existing behavior', () {
     expect(
       VideoUtils.getCdnUrl([cosov, akamai], defaultCDNService: CDNService.ali),

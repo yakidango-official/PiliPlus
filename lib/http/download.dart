@@ -59,7 +59,7 @@ abstract final class DownloadHttp {
           response.supportFormats!,
           Pref.preferCodecs,
         );
-        final videoUrl = VideoUtils.getCdnUrl(videoDash.playUrls);
+        final videoUrls = VideoUtils.getCdnUrls(videoDash.playUrls);
 
         entry
           ..typeTag = targetQuality.toString()
@@ -84,13 +84,14 @@ abstract final class DownloadHttp {
             ..audioQuality = audioDash.id
             ..audioQualityPithyDescription = audioDash.quality;
 
-          final audioUrl = VideoUtils.getCdnUrl(
+          final audioUrls = VideoUtils.getCdnUrls(
             audioDash.playUrls,
             isAudio: true,
           );
           audioFile = Type2File(
             id: audioDash.id,
-            baseUrl: audioUrl,
+            baseUrl: audioUrls.first,
+            backupUrl: audioUrls.sublist(1),
             bandwidth: audioDash.bandWidth ?? 0,
             codecid: audioDash.codecid ?? 0,
             size: 0,
@@ -115,7 +116,8 @@ abstract final class DownloadHttp {
         } else {
           videoFile = Type2File(
             id: videoDash.id,
-            baseUrl: videoUrl,
+            baseUrl: videoUrls.first,
+            backupUrl: videoUrls.sublist(1),
             bandwidth: videoDash.bandWidth ?? 0,
             codecid: videoDash.codecid ?? 0,
             size: 0,
@@ -140,15 +142,16 @@ abstract final class DownloadHttp {
           throw DownloadStatus.noAudioFile;
         }
         final first = response.durl!.first;
+        final urls = VideoUtils.getCdnUrls(first.playUrls);
         final List<Type1Segment> segmentList = [
           Type1Segment(
-            backupUrls: [],
+            backupUrls: urls.sublist(1),
             bytes: first.size ?? 0,
             duration: first.length ?? 0,
             md5: '',
             metaUrl: '',
             order: first.order ?? 0,
-            url: VideoUtils.getCdnUrl(first.playUrls),
+            url: urls.first,
           ),
         ];
         final FormatItem? formatItem = response.supportFormats

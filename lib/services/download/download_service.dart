@@ -63,6 +63,9 @@ class DownloadService extends GetxService {
   DownloadManager? _downloadManager;
   DownloadManager? _audioDownloadManager;
 
+  /// 当前任务已自动重试的次数，见 [_retry]
+  int _retryCount = 0;
+
   late Future<void> waitForInitialization;
 
   var cachePlayInfo = Pref.cachePlayInfo;
@@ -315,7 +318,28 @@ class DownloadService extends GetxService {
   }
 
   Future<void> queueDownload(BiliDownloadEntryInfo entry) {
-    return _downloadLock.synchronized(() => _prepareDownload(entry));
+    return _downloadLock.synchronized(() {
+      _retryCount = 0;
+      return _prepareDownload(entry);
+    });
+  }
+
+  /// [manager] 的地址都失败后，重新请求地址，从断点接着下，最多 3 次。
+  /// 返回是否会重试。
+  bool _retry(DownloadManager? manager) {
+    final entry = curDownload.value;
+    if (entry == null ||
+        manager == null ||
+        !manager.allUrlsFailed ||
+        _retryCount == 3) {
+      return false;
+    }
+    _retryCount++;
+    _downloadLock.synchronized(() async {
+      // 等待期间可能已经换了任务
+      if (curDownload.value == entry) await _prepareDownload(entry);
+    });
+    return true;
   }
 
   Future<void> _prepareDownload(BiliDownloadEntryInfo entry) async {
@@ -659,15 +683,16 @@ class DownloadService extends GetxService {
         case Type1 mediaFileInfo:
           final first = mediaFileInfo.segmentList.first;
           _downloadManager = DownloadManager(
-            url: first.url,
+            urls: [first.url, ...first.backupUrls],
             path: path.join(videoDir.path, PathUtils.videoNameType1),
             onReceiveProgress: _onReceive,
             onDone: _onDone,
           );
           break;
         case Type2 mediaFileInfo:
+          final video = mediaFileInfo.video.first;
           _downloadManager = DownloadManager(
-            url: mediaFileInfo.video.first.baseUrl,
+            urls: [video.baseUrl, ...?video.backupUrl],
             path: path.join(videoDir.path, PathUtils.videoNameType2),
             onReceiveProgress: _onReceive,
             onDone: _onDone,
@@ -675,19 +700,18 @@ class DownloadService extends GetxService {
           final audio = mediaFileInfo.audio;
           if (audio != null && audio.isNotEmpty) {
             _audioDownloadManager = DownloadManager(
-              url: audio.first.baseUrl,
+              urls: [audio.first.baseUrl, ...?audio.first.backupUrl],
               path: path.join(videoDir.path, PathUtils.audioNameType2),
               onReceiveProgress: null,
               onDone: _onAudioDone,
             );
           }
-          late final first = mediaFileInfo.video.first;
           entry.pageData
-            ?..width = first.width
-            ..height = first.height;
+            ?..width = video.width
+            ..height = video.height;
           entry.ep
-            ?..width = first.width
-            ..height = first.height;
+            ?..width = video.width
+            ..height = video.height;
           _updateBiliDownloadEntryJson(entry);
           break;
         default:
@@ -719,6 +743,9 @@ class DownloadService extends GetxService {
   }
 
   void _onDone([Object? error]) {
+    if (_retry(error == null ? _audioDownloadManager : _downloadManager)) {
+      return;
+    }
     if (error != null) {
       _updateCurStatus(_downloadManager?.status ?? DownloadStatus.pause);
       return;
@@ -745,7 +772,7 @@ class DownloadService extends GetxService {
     if (_downloadManager?.status == DownloadStatus.completed) {
       if (error == null) {
         _completeDownload();
-      } else {
+      } else if (!_retry(_audioDownloadManager)) {
         final status = _audioDownloadManager?.status ?? DownloadStatus.pause;
         _updateCurStatus(
           status == DownloadStatus.failDownload
