@@ -28,6 +28,8 @@ class AudioQuality extends BaseQuality {
 
   static final _codeMap = {for (final i in values) i.code: i};
 
+  bool get isDolby => this == dolby_30255 || this == dolby_30250;
+
   AudioQuality.fromId(super.code) : rank = 0, _shortDesc = null, super.fromId();
 
   factory AudioQuality.fromCode(int code) => _codeMap[code] ?? .fromId(code);

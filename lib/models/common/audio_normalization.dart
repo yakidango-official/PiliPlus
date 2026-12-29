@@ -35,24 +35,32 @@ enum AudioNormalization {
 
   static String parse(Volume? volume, String param) {
     if (volume != null && volume.isNotEmpty) {
-      return param.replaceFirstMapped(
+      // 响度已经量好，用固定的增益就能调到目标。loudnorm 滤镜在调完的峰值会超过目标时
+      // 不这样做，而是边放边调，音量时大时小，还会升到 192 kHz 输出
+      param = param.replaceFirstMapped(
         loudnormRegExp,
-        (i) =>
-            'loudnorm=${volume.format(
-              Map.fromEntries(
-                i.group(1)!.split(':').map((item) {
-                  final parts = item.split('=');
-                  return MapEntry(parts[0].toLowerCase(), num.parse(parts[1]));
-                }),
-              ),
-            )}',
+        (i) => volume.format({
+          for (final item in i.group(1)!.split(':'))
+            if (item.split('=') case [final key, final value])
+              key.toLowerCase(): num.tryParse(value),
+        }),
       );
     } else {
-      return param.replaceFirst(
-        loudnormRegExp,
-        AudioNormalization.getParamFromConfig(Pref.fallbackNormalization),
-      );
+      param = param
+          .replaceFirst(
+            loudnormRegExp,
+            AudioNormalization.getParamFromConfig(Pref.fallbackNormalization),
+          )
+          .split(',')
+          .where((e) => e.isNotEmpty) // 备用的设置是禁用时，去掉空出来的位置
+          .join(',');
     }
+    // 没有量好的响度时 loudnorm 只能边放边调，要由后面的 aresample 指定输出采样率
+    // https://ffmpeg.org/ffmpeg-filters.html#loudnorm
+    return param.replaceFirstMapped(
+      RegExp('loudnorm[^,]*'),
+      (i) => '${i[0]},aresample=48000',
+    );
   }
 }
 

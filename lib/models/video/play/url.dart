@@ -1,4 +1,4 @@
-import 'dart:math' show max, min;
+import 'dart:math' show max, min, pow;
 
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
@@ -430,30 +430,22 @@ class Volume {
     return null;
   }
 
-  String format(Map<String, num> config) {
-    final lra = max(config['lra'] ?? 11, measuredLra);
-    num i = config['i'] ?? targetI;
-    final tp = min(
-      config['tp'] ?? targetTp,
-      measuredTp,
-    ).clamp(minTpValue, maxTpValue);
-    final offset = config['offset'] ?? targetOffset;
-    num measuredI = this.measuredI;
-    if (measuredI > 0) {
-      i -= measuredI;
-      measuredI = 0;
+  /// 按 loudnorm 的参数 [config] 把整体响度调到目标的滤镜。
+  ///
+  /// 最多调大 10 dB，而且真峰值最多到 +3 dBTP，超过目标峰值的部分由 alimiter 压住。
+  /// 低于 -28 LUFS 的本来就该这么轻，不调
+  String format(Map<String, num?> config) {
+    num gain = min((config['i'] ?? targetI) - measuredI, 10);
+    if (measuredI < -28) {
+      gain = 0;
+    } else if (gain > 0) {
+      gain = min(gain, max(0, 3 - measuredTp));
     }
-    num measuredThreshold = this.measuredThreshold;
-    if (measuredThreshold > 0) {
-      measuredThreshold = 0;
-    }
-
-    return 'LRA=$lra:I=$i:TP=$tp:offset=$offset:linear=true:measured_I=$measuredI:measured_LRA=$measuredLra:measured_TP=$measuredTp:measured_thresh=$measuredThreshold';
+    final tp = (config['tp'] ?? targetTp).clamp(minTpValue, maxTpValue);
+    return 'alimiter=level_in=${_linear(gain)}:limit=${_linear(tp)}:level=0';
   }
 
-  bool get isNotEmpty =>
-      measuredI != 0 ||
-      measuredLra != 0 ||
-      measuredTp != 0 ||
-      measuredThreshold != 0;
+  static String _linear(num db) => pow(10, db / 20).toStringAsFixed(4);
+
+  bool get isNotEmpty => measuredI < 0;
 }

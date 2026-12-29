@@ -329,6 +329,8 @@ class VideoDetailController extends GetxController
     }
     // volume
     volume = entry.volume;
+    final audioQuality = entry.audioQuality;
+    currentAudioQa = audioQuality == null ? null : .fromCode(audioQuality);
     firstVideo = VideoItem(
       id: entry.preferedVideoQuality,
       quality: VideoQuality.fromCode(entry.preferedVideoQuality),
@@ -745,7 +747,8 @@ class VideoDetailController extends GetxController
       },
       width: firstVideo.width,
       height: firstVideo.height,
-      volume: volume,
+      // 接口给的是普通音轨的响度，不适用于杜比音轨
+      volume: currentAudioQa?.isDolby == true ? null : volume,
       autoFullScreenFlag: autoFullScreenFlag,
       rotate: _rotate,
     );
