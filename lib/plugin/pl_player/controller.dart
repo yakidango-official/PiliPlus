@@ -139,6 +139,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final RxBool continuePlayInBackground =
       Pref.continuePlayInBackground.obs;
 
+  /// 关闭了「后台播放」，在后台暂停着，回到前台再继续
+  bool pausedInBackground = false;
+
   bool _autoPlay = false;
 
   // 记录历史记录
@@ -585,7 +588,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     bool notify = true,
     bool isInterrupt = false,
   }) {
-    if (_instance?.playerStatus.isPlaying ?? false) {
+    if ((_instance?.playerStatus.isPlaying ?? false) ||
+        (audioSessionHandler?.willResume ?? false)) {
       return _instance?.pause(notify: notify, isInterrupt: isInterrupt);
     }
     return null;
@@ -1026,7 +1030,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (!playerStatus.isPlaying &&
         (_processing || (_isPreparing?.call() ?? false))) {
       // 接着还要播放，先不报告停止，播不了再报告。报告停止后媒体服务会退出前台，
-      // 而 Android 12 起应用在后台时不能再进入前台，接着播放时随时可能被系统冻结或结束
+      // 而 Android 12 起应用在后台时不能自己再进入前台，接着播放时随时可能被系统冻结或结束
       _startWakeLockTimer();
     } else {
       videoPlayerServiceHandler?.onUpdateState(
@@ -1259,6 +1263,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (!isInterrupt) {
       audioSessionHandler?.setActive(false);
     }
+  }
+
+  /// 来电等暂时的打断结束，继续播放
+  Future<void> resumeFromInterrupt() {
+    // 关闭了「后台播放」时，不在后台继续
+    if (!continuePlayInBackground.value &&
+        const <AppLifecycleState>[.paused, .detached].contains(
+          WidgetsBinding.instance.lifecycleState,
+        ) &&
+        !(Platform.isIOS && IOSPipHelper.isActive)) {
+      pausedInBackground = true;
+      return pause();
+    }
+    return play();
   }
 
   bool tripling = false;

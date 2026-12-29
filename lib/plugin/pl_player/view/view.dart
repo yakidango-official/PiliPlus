@@ -144,8 +144,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   GestureType? _gestureType;
   Offset? _initialFocalPoint;
 
-  bool _pauseDueToPauseUponEnteringBackgroundMode = false;
-
   StreamSubscription? _brightnessListener;
   void _onBrightnessChanged(double value) {
     if (mounted && _gestureType != .left) {
@@ -325,13 +323,15 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       if (const <AppLifecycleState>[.paused, .detached].contains(state)) {
         final player = plPlayerController.videoPlayerController;
         if (player != null && player.state.playing) {
-          _pauseDueToPauseUponEnteringBackgroundMode = true;
-          plPlayerController.pause();
+          plPlayerController
+            ..pausedInBackground = true
+            ..pause();
         }
       } else {
-        if (_pauseDueToPauseUponEnteringBackgroundMode) {
-          _pauseDueToPauseUponEnteringBackgroundMode = false;
-          plPlayerController.play();
+        if (plPlayerController.pausedInBackground) {
+          plPlayerController
+            ..pausedInBackground = false
+            ..play();
         }
       }
     }

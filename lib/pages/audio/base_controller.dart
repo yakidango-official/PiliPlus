@@ -139,10 +139,11 @@ mixin BaseAudioController<T>
     await audioSessionHandler?.setActive(true);
   }
 
-  Future<void> onPause() async {
+  Future<void> onPause({bool isInterrupt = false}) async {
     if (player == null) return;
     await player!.pause();
-    await audioSessionHandler?.setActive(false);
+    // 主动暂停时让出音频焦点，被打断时留着，结束后才会收到通知
+    if (!isInterrupt) await audioSessionHandler?.setActive(false);
   }
 
   Future<void>? playOrPause() {

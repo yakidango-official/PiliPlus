@@ -5,6 +5,7 @@ import 'dart:async' show Timer;
 import 'package:PiliPlus/models/common/enum_with_label.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/menu_row.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -76,31 +77,29 @@ class ShutdownTimerService {
     );
   }
 
+  /// 正在播放，或者被来电等暂时打断，之后还会继续
+  bool get _isPlaying =>
+      (audioSessionHandler?.mayResume ?? false) ||
+      (isPlaying?.call() ??
+          PlPlayerController.instance?.playerStatus.isPlaying ??
+          false);
+
   void _handleShutdown() {
     switch (_shutdownType) {
       case .pause:
-        late final player = PlPlayerController.instance;
-        final isPlaying =
-            this.isPlaying?.call() ?? player?.playerStatus.isPlaying ?? false;
-        if (isPlaying) {
+        if (_isPlaying) {
           if (_waitUntilCompleted) {
             _isWaiting = true;
           } else {
             _durationInMinutes = 0;
-            (onPause ?? player?.pause)?.call();
+            (onPause ?? PlPlayerController.instance?.pause)?.call();
             SmartDialog.showToast('定时时间已到，已暂停');
           }
         }
       case .exit:
-        if (_waitUntilCompleted) {
-          final isPlaying =
-              this.isPlaying?.call() ??
-              PlPlayerController.instance?.playerStatus.isPlaying ??
-              false;
-          if (isPlaying) {
-            _isWaiting = true;
-            return;
-          }
+        if (_waitUntilCompleted && _isPlaying) {
+          _isWaiting = true;
+          return;
         }
         _syncProgressAndExit();
     }

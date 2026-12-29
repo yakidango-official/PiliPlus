@@ -15,6 +15,7 @@ import 'package:PiliPlus/pages/video/introduction/pgc/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
@@ -101,7 +102,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
 
   bool Function()? isPlaying;
   Future<void>? Function()? onPlay;
-  Future<void>? Function()? onPause;
+  Future<void>? Function({bool isInterrupt})? onPause;
   Future<void>? Function(Duration position)? onSeek;
   void Function()? onSkipToNext;
   void Function()? onSkipToPrevious;
@@ -223,6 +224,12 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
       case .playing:
         playing = true;
         processingState = isBuffering ? .buffering : .ready;
+      case .paused when audioSessionHandler?.willResume ?? false:
+        // 接着还会播放，报告停在原处的播放中，不报告暂停，原因见 PlPlayerController。
+        // 也不报告缓冲中，那样系统的媒体控件会变成不能点的加载动画
+        playing = true;
+        processingState = .ready;
+        speed = 0;
       case .paused:
         playing = isBuffering;
         processingState = isBuffering ? .buffering : .ready;
@@ -234,6 +241,25 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
       position: position,
       speed: speed,
     );
+  }
+
+  /// 播放状态没有变化，但是 [AudioSessionHandler.willResume] 变了
+  void refreshState() {
+    if (_lastConfig case (
+      final status,
+      final isBuffering,
+      final isLive,
+      final speed,
+    )) {
+      _lastConfig = null;
+      onUpdateState(
+        status,
+        isBuffering,
+        isLive,
+        position: playbackState.value.updatePosition,
+        speed: speed,
+      );
+    }
   }
 
   bool get _hasEpisodes {
@@ -369,6 +395,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void onVideoDetailDispose(String herotag) {
+    audioSessionHandler?.cancelResume();
     if (!enableBackgroundPlay) return;
 
     if (_item.isNotEmpty) {
@@ -391,6 +418,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void clear() {
+    audioSessionHandler?.cancelResume();
     if (!enableBackgroundPlay) return;
     mediaItem.add(null);
     _item.clear();
