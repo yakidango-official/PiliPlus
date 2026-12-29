@@ -117,9 +117,18 @@ abstract final class VideoUtils {
               .toString();
   }
 
-  static String getLiveCdnUrl(CodecItem e, {int index = 0}) {
-    final urlInfo = e.urlInfo.getOrFirst(index);
-    return (liveCdnUrl ?? urlInfo.host) + e.baseUrl + urlInfo.extra;
+  /// 直播同一格式各条线路的序号和地址，从 [index] 开始。
+  /// 设置了「直播 CDN」时先用替换后的地址，其后仍是接口返回的地址。
+  static List<(int, String)> getLiveCdnUrls(CodecItem e, {int index = 0}) {
+    final lines = e.urlInfo;
+    if (index >= lines.length) index = 0;
+    return [
+      if (liveCdnUrl case final host? when lines.isNotEmpty)
+        (index, host + e.baseUrl + lines[index].extra),
+      for (int i = 0; i < lines.length; i++)
+        if ((index + i) % lines.length case final line)
+          (line, lines[line].host + e.baseUrl + lines[line].extra),
+    ];
   }
 
   static VideoDecodeFormatType selectCodec(

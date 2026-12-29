@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:PiliPlus/http/init.dart';
@@ -176,7 +177,12 @@ class LiveMessageStream {
   Timer? _timer;
   static const String logTag = "LiveStreamService";
 
+  Timer? _reconnectTimer;
+  int _failures = 0;
+  int _initId = 0;
+
   Future<void> init() async {
+    final id = ++_initId;
     final authPackage = AuthPackage(
       header: const PackageHeader(
         protocolVer: 1,
@@ -207,24 +213,44 @@ class LiveMessageStream {
         throw Exception("all servers connect failed");
       }
 
-      _channel = await getSocket();
-      if (!_active) {
+      final channel = await getSocket();
+      if (!_active || id != _initId) {
         if (kDebugMode) logger.i("$logTag init inactive $hashCode");
-        close();
+        channel.sink.close();
         return;
       }
+      _channel = channel;
       // logger
       //   ..d('$logTag ===> TCP连接建立')
       //   ..d('$logTag ===> 发送认证包');
       _socketSubscription = _channel?.stream.listen(
         onData,
-        onDone: close,
-        onError: (_) => close(),
+        onDone: _reconnect,
+        onError: (_) => _reconnect(),
       );
       _channel?.sink.add(authPackage.marshal());
     } catch (e) {
-      SmartDialog.showToast("弹幕地址链接失败: $e");
+      if (!_active || id != _initId) return;
+      if (_failures == 0) SmartDialog.showToast("弹幕地址链接失败: $e");
+      _reconnect();
     }
+  }
+
+  /// 断开后换下一个服务器，依次等 2、4、8…秒，最长 60 秒
+  void _reconnect() {
+    _disconnect();
+    servers = [...servers.skip(1), servers.first];
+    _reconnectTimer = Timer(
+      Duration(seconds: min(2 << min(_failures++, 5), 60)),
+      init,
+    );
+  }
+
+  /// 原来的连接已失效，立即重连
+  void onNetworkSwitched() {
+    _disconnect();
+    _failures = 0;
+    init();
   }
 
   @pragma('vm:notify-debugger-on-exception')
@@ -269,6 +295,7 @@ class LiveMessageStream {
         return;
       }
       if (kDebugMode) logger.i("$logTag heartBeat $hashCode");
+      _failures = 0;
       final package = HeartbeatPackage(
         header: PackageHeader(
           protocolVer: 1,
@@ -325,15 +352,21 @@ class LiveMessageStream {
     }
   }
 
-  void close() {
-    _active = false;
-    if (kDebugMode) logger.i("$logTag close $hashCode");
+  void _disconnect() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _timer?.cancel();
     _timer = null;
-    _eventListeners.clear();
     _socketSubscription?.cancel();
     _socketSubscription = null;
     _channel?.sink.close();
     _channel = null;
+  }
+
+  void close() {
+    _active = false;
+    if (kDebugMode) logger.i("$logTag close $hashCode");
+    _disconnect();
+    _eventListeners.clear();
   }
 }

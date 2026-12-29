@@ -108,7 +108,8 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     addObserverMobile(this);
     liveController = Get.put(LiveRoomController(heroTag), tag: heroTag);
     plPlayerController = liveController.plPlayerController
-      ..addStatusLister(playerListener);
+      ..addStatusLister(playerListener)
+      ..addPositionListener(liveController.onPosition);
     _setPlayCallBack();
     if (plPlayerController.removeSafeArea) {
       hideSystemBar();
@@ -119,6 +120,9 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     PlPlayerController.setPlayCallBack(
       plPlayerController.play,
       playOwner: _playOwner,
+      isPreparing: () => liveController.isReconnecting,
+      onRefresh: liveController.queryLiveUrl,
+      onLiveError: liveController.onLiveError,
     );
   }
 
@@ -136,7 +140,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
   }
 
   void _onPushPopupRoute() {
-    liveController.isPlaying = plPlayerController.playerStatus.isPlaying;
+    liveController.isPlaying = !liveController.isPaused;
   }
 
   void _onPopPopupRoute() {
@@ -161,8 +165,9 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     plPlayerController.danmakuController = liveController.danmakuController;
     _setPlayCallBack();
     liveController.startService(startDM: false);
+    // 播放器里可能是另一个直播间的流
     if (plPlayerController.playerStatus.isPlaying &&
-        plPlayerController.cid == null) {
+        plPlayerController.dataSource.videoSource == liveController.videoUrl) {
       liveController
         ..danmakuController?.resume()
         ..startLiveMsgStream();
@@ -173,7 +178,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
           ..danmakuController?.resume()
           ..startLiveMsgStream();
       }
-      await liveController.playerInit(autoplay: shouldPlay);
+      await liveController.queryLiveUrl(autoplay: shouldPlay, silent: true);
     }
     if (!mounted) return;
     plPlayerController.addStatusLister(playerListener);
@@ -186,7 +191,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     liveController
       ..danmakuController?.clear()
       ..stopService(stopTrace: false)
-      ..isPlaying = plPlayerController.playerStatus.isPlaying;
+      ..isPlaying = !liveController.isPaused;
     super.didPushNext();
   }
 
@@ -194,11 +199,11 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     if (status.isPlaying) {
       liveController
         ..danmakuController?.resume()
-        ..startService();
+        ..onPlay();
     } else {
       liveController
         ..danmakuController?.pause()
-        ..stopService();
+        ..onPause();
     }
   }
 
@@ -209,9 +214,13 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     if (Platform.isAndroid && !plPlayerController.setSystemBrightness) {
       ScreenBrightnessPlatform.instance.resetApplicationScreenBrightness();
     }
-    PlPlayerController.setPlayCallBack(null);
+    // 可能已被后来的播放页占用
+    if (PlPlayerController.playOwner == _playOwner) {
+      PlPlayerController.setPlayCallBack(null);
+    }
     plPlayerController
       ..removeStatusLister(playerListener)
+      ..removePositionListener(liveController.onPosition)
       ..dispose();
     Get.delete<LiveEmotePanelController>(tag: liveController.roomId.toString());
     for (final e in LiveContributionRankType.values) {

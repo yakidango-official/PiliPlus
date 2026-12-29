@@ -39,6 +39,7 @@ mixin _LiveDMStreamMixin
       return;
     }
     LiveHttp.liveRoomGetDanmakuToken(roomId: roomId).then((res) {
+      if (isClosed || _msgStream != null) return;
       if (res case Success(:final response)) {
         initDm(dmInfo = response);
       }
@@ -76,6 +77,9 @@ mixin _LiveDMStreamMixin
 
     messages.addOnly(msg);
   }
+
+  /// 开播、下播、更换播放地址
+  void onLiveMessage(Map<String, dynamic> message);
 
   @pragma('vm:notify-debugger-on-exception')
   void _danmakuListener(dynamic obj) {
@@ -183,6 +187,9 @@ mixin _LiveDMStreamMixin
           break;
         case 'ONLINE_RANK_COUNT':
           onlineCount.value = NumUtils.numFormat(obj['data']['count']);
+          break;
+        case 'LIVE' || 'PREPARING' || 'PLAYURL_RELOAD':
+          onLiveMessage(obj);
           break;
         case 'ROOM_CHANGE':
           title.value = obj['data']['title'];

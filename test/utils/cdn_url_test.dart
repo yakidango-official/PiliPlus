@@ -1,4 +1,7 @@
+import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
+import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
+import 'package:PiliPlus/models_new/live/live_room_play_info/url_info.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -74,5 +77,47 @@ void main() {
         'https://upos-hz-mirrorakam.akamaized.net.example.com/video.m4s';
     expect(VideoUtils.getCdnUrl([cosov, lookalike, akamai]), akamai);
     expect(VideoUtils.getCdnUrl([cosov, lookalike]), cosov);
+  });
+
+  group('live lines', () {
+    CodecItem codec(int lines) => CodecItem(
+      currentQn: LiveQuality.values.first,
+      acceptQn: const [],
+      baseUrl: '/live-bvc/1/live_x.flv?',
+      urlInfo: [
+        for (int i = 0; i < lines; i++)
+          UrlInfo(host: 'https://cdn$i.bilivideo.com', extra: 'trid=$i'),
+      ],
+    );
+    String url(int i, [String? host]) =>
+        '${host ?? 'https://cdn$i.bilivideo.com'}'
+        '/live-bvc/1/live_x.flv?trid=$i';
+
+    setUp(() => VideoUtils.liveCdnUrl = null);
+
+    test('start from the selected line and wrap around', () {
+      expect(VideoUtils.getLiveCdnUrls(codec(3)), [
+        (0, url(0)),
+        (1, url(1)),
+        (2, url(2)),
+      ]);
+      expect(VideoUtils.getLiveCdnUrls(codec(3), index: 1), [
+        (1, url(1)),
+        (2, url(2)),
+        (0, url(0)),
+      ]);
+      expect(VideoUtils.getLiveCdnUrls(codec(1), index: 1), [(0, url(0))]);
+      expect(VideoUtils.getLiveCdnUrls(codec(0)), isEmpty);
+    });
+
+    test('custom host is tried before the hosts of the API', () {
+      const host = 'https://custom.bilivideo.com';
+      VideoUtils.liveCdnUrl = host;
+      expect(VideoUtils.getLiveCdnUrls(codec(2), index: 1), [
+        (1, url(1, host)),
+        (1, url(1)),
+        (0, url(0)),
+      ]);
+    });
   });
 }

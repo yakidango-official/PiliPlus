@@ -25,6 +25,7 @@ import 'package:PiliPlus/models_new/live/live_trace/data.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/fans_medal/controller.dart';
+import 'package:PiliPlus/pages/live_room/live_retry.dart';
 import 'package:PiliPlus/pages/live_room/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
@@ -110,6 +111,7 @@ class LiveRoomController extends GetxController
   @override
   void onInit() {
     super.onInit();
+    _networkSub = ConnectivityUtils.onSwitched.listen(_onNetworkSwitched);
     Future.wait(
       [queryLiveUrl(autoFullScreenFlag: true), queryLiveInfoH5()],
     ).whenComplete(_initLiveTraceIfNeeded);
@@ -134,7 +136,63 @@ class LiveRoomController extends GetxController
     );
   }
 
-  Future<void> queryLiveUrl({bool autoFullScreenFlag = false}) async {
+  late final _retry = LiveRetry(
+    openNextLine: _openNextLine,
+    renew: _requestLiveUrl,
+    open: () async {
+      final isLoaded = this.isLoaded.value;
+      await _openLiveUrl();
+      // 进入时未开播，现在才开播
+      if (!isLoaded) _initLiveTraceIfNeeded();
+    },
+    onStop: _onRetryStop,
+  );
+  bool get isReconnecting => _retry.isActive;
+
+  StreamSubscription<void>? _networkSub;
+  int _requestId = 0;
+
+  /// 用户暂停的时间，播放中为 null
+  DateTime? _pausedAt;
+  bool get isPaused => _pausedAt != null;
+
+  /// 未开播或已下播，等开播消息
+  bool _isEnded = false;
+
+  /// 播放器正被另一个播放页使用
+  bool get _isCovered {
+    final owner = PlPlayerController.playOwner?.tag;
+    return owner != null && owner != heroTag;
+  }
+
+  bool get _isPlaying =>
+      plPlayerController.playerStatus.isPlaying &&
+      !plPlayerController.isBuffering.value;
+
+  /// 重新获取地址并播放。[silent] 时不弹窗，失败后自动重试
+  Future<void> queryLiveUrl({
+    bool autoFullScreenFlag = false,
+    bool autoplay = true,
+    bool silent = false,
+  }) async {
+    _retry.cancel();
+    _pausedAt = autoplay ? null : DateTime.now();
+    switch (await _requestLiveUrl(silent: silent)) {
+      case .success:
+        await _openLiveUrl();
+      case .notLive when _isEnded || !silent:
+        _onLiveEnd();
+      case .notLive:
+        _retry.onInterrupted();
+      // 手动刷新失败时，原来的流可能还能播放
+      case .failure when silent || isLoaded.value && !_isPlaying:
+        _retry.onInterrupted();
+      case .failure || .canceled:
+    }
+  }
+
+  Future<LiveRenewResult> _requestLiveUrl({bool silent = true}) async {
+    final id = ++_requestId;
     currentQn.value ??= .fromCode(
       await ConnectivityUtils.isWiFi
           ? Pref.liveQuality
@@ -145,15 +203,16 @@ class LiveRoomController extends GetxController
       qn: currentQn.value!.code,
       onlyAudio: plPlayerController.onlyPlayAudio.value,
     );
+    if (id != _requestId || isClosed || _isCovered) return .canceled;
     if (res case Success(:final response)) {
       if (response.liveStatus != 1) {
-        _showDialog('当前直播间未开播');
-        return;
+        if (!silent) _showDialog('当前直播间未开播');
+        return .notLive;
       }
       final playurl = response.playurlInfo?.playurl;
       if (playurl == null) {
-        _showDialog('无法获取播放地址');
-        return;
+        if (!silent) _showDialog('无法获取播放地址');
+        return .failure;
       }
 
       // uid
@@ -171,26 +230,33 @@ class LiveRoomController extends GetxController
       isVertical.value = response.isPortrait ?? false;
       stream = playurl.stream;
       _initStreamIndex();
-      await Future.wait([
-        ?initLiveUrl(
-          streamIndex: streamIndex,
-          formatIndex: formatIndex,
-          codecIndex: codecIndex,
-          liveUrlIndex: liveUrlIndex,
-        ),
-        if (!isLoaded.value && isMainLogin) _fetchBlockRules(),
-      ]);
-      isLoaded.value = true;
+      _initLines(_lines.firstOrNull?.$1 ?? 0);
+      return .success;
     } else {
-      _showDialog(res.toString());
+      if (!silent) _showDialog(res.toString());
+      return .failure;
     }
+  }
+
+  Future<void> _openLiveUrl() async {
+    await Future.wait([
+      ?_openLine(),
+      if (!isLoaded.value && isMainLogin) _fetchBlockRules(),
+    ]);
+    isLoaded.value = true;
   }
 
   late List<Stream> stream;
   int streamIndex = 0;
   int formatIndex = 0;
   int codecIndex = 0;
+
+  /// 正在使用的线路
   int liveUrlIndex = 0;
+
+  /// 从用户选择的线路开始，打不开时依次往后换
+  List<(int, String)> _lines = const [];
+  int _line = 0;
 
   void _initStreamIndex() {
     final pref = Pref.liveStream;
@@ -225,11 +291,16 @@ class LiveRoomController extends GetxController
     int codecIndex = 0,
     int liveUrlIndex = 0,
   }) {
+    _retry.cancel();
+    _pausedAt = null;
     this.streamIndex = streamIndex;
     this.formatIndex = formatIndex;
     this.codecIndex = codecIndex;
-    this.liveUrlIndex = liveUrlIndex;
+    _initLines(liveUrlIndex);
+    return _openLine();
+  }
 
+  void _initLines(int index) {
     final CodecItem item = stream
         .getOrFirst(streamIndex)
         .format
@@ -239,9 +310,139 @@ class LiveRoomController extends GetxController
     acceptQnList = item.acceptQn;
     // 以服务端返回的码率为准
     currentQn.value = item.currentQn;
-    videoUrl = VideoUtils.getLiveCdnUrl(item, index: liveUrlIndex);
-    return playerInit()?.whenComplete(_startSizeSub);
+    _lines = VideoUtils.getLiveCdnUrls(item, index: index);
+    _line = 0;
   }
+
+  Future<void>? _openLine() {
+    final (index, url) = _lines[_line];
+    liveUrlIndex = index;
+    videoUrl = url;
+    _isEnded = false;
+    return playerInit(autoplay: !isPaused)?.whenComplete(_startSizeSub);
+  }
+
+  bool _openNextLine() {
+    if (_line + 1 >= _lines.length) return false;
+    _line++;
+    _openLine();
+    return true;
+  }
+
+  void onLiveError({required bool isOpenFailed}) {
+    if (_isEnded) return;
+    if (isOpenFailed) {
+      _retry.onOpenFailed();
+    } else {
+      _retry.onInterrupted();
+    }
+    // 缓冲已播完，等待期间显示加载中
+    if (_retry.isActive &&
+        plPlayerController.videoPlayerController!.state.completed) {
+      plPlayerController.dataStatus.value = .loading;
+    }
+  }
+
+  void onPosition(Duration position) {
+    if (position > Duration.zero) _retry.onPlaying();
+  }
+
+  void onPlay() {
+    if (_isCovered) return;
+    startService();
+    if (_isEnded) {
+      queryLiveUrl();
+      return;
+    }
+    if (_pausedAt case final pausedAt?) {
+      _pausedAt = null;
+      // 暂停超过 15 秒，重新获取地址，回到最新画面
+      if (DateTime.now().difference(pausedAt) >= const Duration(seconds: 15)) {
+        _retry.restart(.zero);
+      }
+    }
+  }
+
+  void onPause() {
+    // 换地址、断流、下播时也会暂停，这时保留弹幕连接
+    if (_isCovered ||
+        _isEnded ||
+        plPlayerController.processing ||
+        plPlayerController.videoPlayerController!.state.completed) {
+      return;
+    }
+    _pausedAt ??= DateTime.now();
+    stopService();
+  }
+
+  void _onNetworkSwitched(_) {
+    if (_isCovered) return;
+    _msgStream?.onNetworkSwitched();
+    if (!_isEnded && isLoaded.value) _retry.restart();
+  }
+
+  void _onRetryStop({required bool isEnded}) {
+    if (!isEnded) {
+      plPlayerController.dataStatus.value = .loaded;
+      SmartDialog.showToast('直播连接失败，请稍后刷新重试');
+      return;
+    }
+    _onLiveEnd(notify: true);
+  }
+
+  /// 停止播放，留在直播间等开播
+  void _onLiveEnd({bool notify = false}) {
+    if (notify && !_isEnded) {
+      if (Get.currentRoute.startsWith('/liveRoom')) {
+        _showDialog('直播已结束');
+      } else {
+        SmartDialog.showToast('直播已结束');
+      }
+    }
+    _isEnded = true;
+    _retry.cancel();
+    if (isLoaded.value) {
+      plPlayerController
+        ..pause()
+        ..dataStatus.value = .loaded;
+    }
+    stopService(stopDM: false);
+    startLiveMsgStream();
+  }
+
+  /// 流名，如 /live-bvc/1/live_x.flv、/live-bvc/1/live_x/index.m3u8 中的 live_x
+  static final _streamName = RegExp(r'/(live_[^/]+?)(?:\.flv|\.m3u8|/)');
+
+  static final _random = math.Random();
+
+  @override
+  void onLiveMessage(Map<String, dynamic> message) {
+    if (_isCovered) return;
+    switch (message['cmd']) {
+      case 'PREPARING':
+        _onLiveEnd(notify: true);
+      case 'LIVE':
+        final range = message['refresh_delay_range'];
+        final int minDelay = range?['min'] ?? 0;
+        final int maxDelay = range?['max'] ?? 0;
+        // 已在播放时，服务端要求才刷新
+        if (_isPlaying && (minDelay <= 0 || maxDelay <= 0)) return;
+        _retry.restart(_randomDelay(minDelay, maxDelay));
+      case 'PLAYURL_RELOAD':
+        final option = message['data']?['reload_option'];
+        final List? names = option?['reload_stream_name'];
+        if (videoUrl == null ||
+            names != null &&
+                !names.contains(_streamName.firstMatch(videoUrl!)?[1])) {
+          return;
+        }
+        _retry.restart(_randomDelay(0, option?['scatter'] ?? 1000));
+    }
+  }
+
+  static Duration _randomDelay(int min, int max) => Duration(
+    milliseconds: max > min ? min + _random.nextInt(max - min + 1) : min,
+  );
 
   Future<void> queryLiveInfoH5() async {
     final res = await LiveHttp.liveRoomInfoH5(roomId: roomId);
@@ -286,6 +487,8 @@ class LiveRoomController extends GetxController
 
   @override
   void onClose() {
+    _networkSub?.cancel();
+    _retry.cancel();
     stopService();
     super.onClose();
   }

@@ -2,9 +2,27 @@ import 'dart:io' show Platform;
 
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:nm/nm.dart';
 
 abstract final class ConnectivityUtils {
+  /// 换到另一个网络，或断网后恢复；断网时不触发
+  static final Stream<void> onSwitched = _watch()
+      .handleError((_) {})
+      .asBroadcastStream();
+
+  static List<ConnectivityResult>? _current;
+
+  static Stream<void> _watch() async* {
+    final connectivity = Connectivity();
+    _current = await connectivity.checkConnectivity();
+    await for (final value in connectivity.onConnectivityChanged) {
+      if (listEquals(_current, value)) continue;
+      _current = value;
+      if (!value.contains(ConnectivityResult.none)) yield null;
+    }
+  }
+
   static Future<bool> get isWiFi async {
     try {
       if (Platform.isLinux) {

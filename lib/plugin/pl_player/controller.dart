@@ -73,6 +73,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 
 typedef PlayCallback = Future<void>? Function();
+typedef LiveErrorCallback = void Function({required bool isOpenFailed});
 typedef PlayOwner = ({String tag, Type? type});
 
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
@@ -562,10 +563,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     PlayCallback? playCallBack, {
     PlayOwner? playOwner,
     ValueGetter<bool>? isPreparing,
+    VoidCallback? onRefresh,
+    LiveErrorCallback? onLiveError,
   }) {
     _playCallBack = playCallBack;
     _playOwner = playOwner;
     _isPreparing = isPreparing;
+    _onRefresh = onRefresh;
+    _onLiveError = onLiveError;
   }
 
   static PlayOwner? _playOwner;
@@ -574,6 +579,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 播放页是否正在取接着要播放的：换视频、直播重连
   static ValueGetter<bool>? _isPreparing;
+
+  /// 直播重新获取地址，由直播间处理
+  static VoidCallback? _onRefresh;
+
+  /// 直播打不开或断开，由直播间处理
+  static LiveErrorCallback? _onLiveError;
 
   static Future<void>? playIfExists() {
     return _playCallBack?.call();
@@ -982,6 +993,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (dataSource is FileSource) {
       return null;
     }
+    if (isLive) {
+      _onRefresh?.call();
+      return null;
+    }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
       var media = ctr.current.last;
       if (!isLive) media = media.copyWith(start: ctr.state.position);
@@ -1099,6 +1114,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
 
           makeHeartBeat(-1, type: .completed);
+          if (isLive) _onLiveError?.call(isOpenFailed: false);
         }
       }),
 
@@ -1151,10 +1167,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           return;
         }
         if (isLive) {
-          if (event.startsWith('tcp: ffurl_read returned ') ||
-              event.startsWith("Failed to open https://") ||
-              event.startsWith("Can not open external file https://")) {
-            Timer(const Duration(milliseconds: 3000), refreshPlayer);
+          if (event.startsWith("Failed to open http") ||
+              event.startsWith("Can not open external file http")) {
+            _onLiveError?.call(isOpenFailed: true);
           }
           return;
         }
