@@ -5,6 +5,7 @@ import 'dart:ffi';
 
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
+import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:get/get_rx/get_rx.dart';
@@ -54,8 +55,10 @@ class MpvConvertWebp {
         'ovcopts': 'preset=${preset.flag}',
         if (enableHA) 'vo': 'gpu',
         if (enableHA) 'hwdec': '${Pref.hardwareDecoding},auto-copy', // transcode only support copy
+        'cache': 'yes', // cdn:// 不算网络流，默认不缓存
       },
     );
+    CdnSource.attach(_ctx);
     _mpv.mpv_request_event(
       _ctx,
       generated.mpv_event_id.MPV_EVENT_VIDEO_RECONFIG,

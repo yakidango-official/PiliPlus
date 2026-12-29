@@ -116,11 +116,16 @@ class Request {
   }
 
   static Timer? _networkChangeDebounce;
+  static Completer<void>? _networkReset;
+
+  /// 换网络后要断开所有旧连接时（仅 iOS），等它完成再发请求，否则会一起被断开
+  static Future<void>? get networkReset => _networkReset?.future;
 
   static void _onConnectivityChanged(List<ConnectivityResult> result) {
     if (listEquals(result, const [ConnectivityResult.none])) {
       return;
     }
+    _networkReset ??= Completer();
     _networkChangeDebounce?.cancel();
     _networkChangeDebounce = Timer(
       const Duration(milliseconds: 500),
@@ -196,6 +201,8 @@ class Request {
           ..httpClientAdapter = h11;
       }
     } catch (_) {}
+    _networkReset?.complete();
+    _networkReset = null;
   }
 
   /*

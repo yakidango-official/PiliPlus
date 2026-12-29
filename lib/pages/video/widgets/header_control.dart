@@ -36,6 +36,7 @@ import 'package:PiliPlus/pages/video/widgets/time_battery_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
+import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart'
     show shutdownTimerService, ShutdownPanel;
 import 'package:PiliPlus/utils/accounts.dart';
@@ -668,6 +669,7 @@ class HeaderControlState extends State<HeaderControl>
       context: context,
       builder: (context) {
         final state = player.state;
+        final media = CdnSource.restoreUrls(state.playlist.toString());
         final colorScheme = ColorScheme.of(context);
         return AlertDialog(
           title: const Text('播放信息'),
@@ -704,8 +706,8 @@ class HeaderControlState extends State<HeaderControl>
                     ListTile(
                       dense: true,
                       title: const Text("Media"),
-                      subtitle: Text(state.playlist.toString()),
-                      onTap: () => Utils.copyText('Media\n${state.playlist}'),
+                      subtitle: Text(media),
+                      onTap: () => Utils.copyText('Media\n$media'),
                     ),
                     ListTile(
                       dense: true,

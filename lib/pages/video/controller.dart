@@ -22,6 +22,7 @@ import 'package:PiliPlus/models/common/sponsor_block/post_segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/source_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
@@ -51,6 +52,7 @@ import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
@@ -138,6 +140,9 @@ class VideoDetailController extends GetxController
   late VideoItem firstVideo;
   String? videoUrl;
   String? audioUrl;
+
+  /// 正在播放的流，[videoUrl]、[audioUrl] 是它的 cdn:// 地址
+  CdnSession? _cdnSession;
   Duration? defaultST;
   Duration? playedTime;
   String playedTimePos(bool hasParams) {
@@ -679,24 +684,127 @@ class VideoDetailController extends GetxController
     final currentVideoQa = this.currentVideoQa.value;
     if (currentVideoQa == null) return;
     _autoPlay.value = true;
-    playedTime = plPlayerController.videoPlayerController?.state.position;
+    playedTime = plPlayerController.currentPosition;
     plPlayerController
       ..isBuffering.value = false
       ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
-    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
     /// 根据currentAudioQa 重新设置audioUrl
+    AudioItem? firstAudio;
     if (currentAudioQa != null) {
-      final firstAudio = data.dash!.audio!.firstWhere(
+      firstAudio = data.dash!.audio!.firstWhere(
         (i) => i.id == currentAudioQa!.code,
         orElse: () => data.dash!.audio!.first,
       );
-      audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
     }
+    _openDash(firstVideo, firstAudio);
 
     playerInit();
+  }
+
+  /// 返回交给播放器的地址，与 [tracks] 一一对应。[CdnSource] 没能启动时直连
+  List<String> _openTracks(List<CdnTrack> tracks, CdnRenew onRenew) {
+    _closeTracks();
+    // 等待 playurl 期间可能已经退出
+    if (!isClosed) {
+      _cdnSession = CdnSource.open(tracks, onRenew: onRenew);
+    }
+    return _cdnSession?.urls ?? [for (final track in tracks) track.urls.first];
+  }
+
+  /// 只听声音时不打开视频流，没有排队的
+  void _prepareTracks() {
+    if (!plPlayerController.onlyPlayAudio.value) _cdnSession?.prepare();
+  }
+
+  void _closeTracks() {
+    _cdnSession?.close();
+    _cdnSession = null;
+  }
+
+  static CdnTrack _trackOf(BaseItem item) {
+    final isAudio = item is AudioItem;
+    return CdnTrack(
+      VideoUtils.getCdnUrls(item.playUrls, isAudio: isAudio),
+      headers: playerHeaders(false),
+      file: Uri.parse(item.playUrls.first).pathSegments.last,
+      bitrate: item.bandWidth ?? 0,
+      isAudio: isAudio,
+      race:
+          VideoUtils.cdnService == CDNService.auto &&
+          !(isAudio && VideoUtils.disableAudioCDN),
+    );
+  }
+
+  List<CdnTrack> _tracksOf(VideoItem video, AudioItem? audio) => [
+    _trackOf(video),
+    if (audio != null) _trackOf(audio),
+  ];
+
+  /// 重新请求 playurl，取同一画质、编码和音质的流
+  Future<List<CdnTrack>?> _renewDash(
+    VideoItem video, [
+    AudioItem? audio,
+  ]) async {
+    final dash = (await _getVideoUrl(video.id)).dataOrNull?.dash;
+    final newVideo = dash?.video?.firstWhereOrNull(
+      (e) => e.id == video.id && e.codecid == video.codecid,
+    );
+    final newAudio = dash?.audio?.firstWhereOrNull((e) => e.id == audio?.id);
+    if (newVideo == null || (audio != null && newAudio == null)) return null;
+    return [_trackOf(newVideo), if (newAudio != null) _trackOf(newAudio)];
+  }
+
+  void _openDash(VideoItem video, AudioItem? audio) {
+    final urls = _openTracks(
+      _tracksOf(video, audio),
+      () => _renewDash(video, audio),
+    );
+    videoUrl = urls.first;
+    audioUrl = audio == null ? '' : urls.last;
+  }
+
+  /// 单独取 [video] 的画面，用于动态截图。[CdnSource] 没能启动时返回 null
+  CdnSession? openVideo(VideoItem video) => CdnSource.open(
+    _tracksOf(video, null),
+    onRenew: () => _renewDash(video),
+  );
+
+  void _openDurl(List<Durl> durl) {
+    final quality = data.quality!;
+    CdnTrack trackOf(Durl e) => CdnTrack(
+      VideoUtils.getCdnUrls(e.playUrls),
+      headers: playerHeaders(false),
+      bitrate: e.bitrate,
+    );
+    final urls = _openTracks(
+      durl.map(trackOf).toList(),
+      () async {
+        final newData = (await _getVideoUrl(quality)).dataOrNull;
+        final newDurl = newData?.durl;
+        if (newDurl == null ||
+            newDurl.length != durl.length ||
+            newData!.quality != quality) {
+          return null;
+        }
+        return newDurl.map(trackOf).toList();
+      },
+    );
+    // it will cause all files to be opened simultaneously
+    if (urls.length > 1) {
+      // TODO: refa
+      final sb = StringBuffer('edl://!no_chapters;');
+      for (final (i, video) in urls.indexed) {
+        sb.write('%${video.length}%$video,length=${durl[i].length! / 1000};');
+      }
+      videoUrl = sb.toString();
+    } else {
+      videoUrl = urls.single;
+    }
+
+    audioUrl = '';
   }
 
   Future<void>? initPlayerIfNeeded(bool autoFullScreenFlag) {
@@ -724,6 +832,7 @@ class VideoDetailController extends GetxController
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
+    _prepareTracks();
     await plPlayerController.setDataSource(
       isFileSource
           ? FileSource.fromEntry(entry)
@@ -850,7 +959,9 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
+    final sourceStarted = CdnSource.ensureStarted();
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
+    await sourceStarted;
 
     if (result case Success(:final response)) {
       data = response;
@@ -886,20 +997,7 @@ class VideoDetailController extends GetxController
       final dash = data.dash;
       if (dash == null) {
         if (data.durl case final durl?) {
-          // it will cause all files to be opened simultaneously
-          if (durl.length > 1) {
-            // TODO: refa
-            final sb = StringBuffer('edl://!no_chapters;');
-            for (var i in durl) {
-              final video = VideoUtils.getCdnUrl(i.playUrls);
-              sb.write('%${video.length}%$video,length=${i.length! / 1000};');
-            }
-            videoUrl = sb.toString();
-          } else {
-            videoUrl = VideoUtils.getCdnUrl(durl.single.playUrls);
-          }
-
-          audioUrl = '';
+          _openDurl(durl);
 
           // 实际为FLV/MP4格式，但已被淘汰，这里仅做兜底处理
           final videoQuality = VideoQuality.fromFormat(
@@ -954,7 +1052,6 @@ class VideoDetailController extends GetxController
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
-      videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
       AudioItem? firstAudio;
       final audioList = dash.audio;
@@ -963,11 +1060,9 @@ class VideoDetailController extends GetxController
           audioList,
           plPlayerController.cacheAudioQa,
         );
-        audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
-      } else {
-        audioUrl = '';
       }
+      _openDash(firstVideo, firstAudio);
       await initPlayerIfNeeded(autoFullScreenFlag);
     } else {
       _autoPlay.value = false;
@@ -1248,6 +1343,7 @@ class VideoDetailController extends GetxController
   @override
   void onClose() {
     cid.close();
+    _closeTracks();
     if (isFileSource) {
       cacheLocalProgress();
     }
@@ -1272,6 +1368,7 @@ class VideoDetailController extends GetxController
     defaultST = null;
     videoUrl = null;
     audioUrl = null;
+    _closeTracks();
 
     // danmaku
     savedDanmaku = null;
@@ -1522,8 +1619,8 @@ class VideoDetailController extends GetxController
   }
 
   void editPlayUrl() {
-    String videoUrl = this.videoUrl ?? '';
-    String audioUrl = this.audioUrl ?? '';
+    String videoUrl = CdnSource.restoreUrls(this.videoUrl ?? '');
+    String audioUrl = CdnSource.restoreUrls(this.audioUrl ?? '');
     Widget textField({
       required String label,
       required String initialValue,
@@ -1566,6 +1663,7 @@ class VideoDetailController extends GetxController
               Get.back();
               this.videoUrl = videoUrl;
               this.audioUrl = audioUrl;
+              _closeTracks();
               playerInit();
             },
             child: const Text('确定'),
@@ -1591,7 +1689,8 @@ class VideoDetailController extends GetxController
         SmartDialog.showToast('不支持投屏');
         return;
       }
-      final url = VideoUtils.getCdnUrl(first.playUrls);
+      // 电视只能用一个地址，「自动」时给它 base
+      final url = VideoUtils.getCdnUrls(first.playUrls).first;
 
       String? title;
       try {

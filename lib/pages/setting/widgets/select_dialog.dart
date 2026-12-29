@@ -100,6 +100,8 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
             ..options.headers = {
               'user-agent': BrowserUa.pc,
               'referer': HttpString.baseUrl,
+              // 和播放时一样限定范围：不带范围或没有终点时，有的 CDN 会拒绝
+              'range': 'bytes=0-${_maxSize - 1}',
             };
       final length = CDNService.values.length;
       _cdnResList = List.generate(
@@ -150,6 +152,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
 
   Future<void> _testAllCdnServices(BaseItem videoItem) async {
     for (final item in CDNService.values) {
+      if (item == CDNService.auto) continue;
       if (!mounted) break;
       await _testSingleCdn(item, videoItem);
     }
@@ -169,8 +172,9 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
 
   late final Dio _dio;
 
+  static const _maxSize = 8 * 1024 * 1024;
+
   Future<void> _measureDownloadSpeed(String url, int index) async {
-    const maxSize = 8 * 1024 * 1024;
     int downloaded = 0;
 
     final cancelToken = _tokens[index];
@@ -201,7 +205,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
           } else {
             throw TimeoutException('测速超时');
           }
-        } else if (downloaded >= maxSize) {
+        } else if (downloaded >= _maxSize) {
           onClose();
           _updateSpeedResult(index, downloaded, duration);
           downloaded = 0;
@@ -249,6 +253,12 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
       value: VideoUtils.cdnService,
       subtitleBuilder: _cdnSpeedTest
           ? (context, index, type) {
+              if (type == CDNService.auto) {
+                return const Text(
+                  '在接口给出的地址间竞速，过慢或失败时自动切换',
+                  style: TextStyle(fontSize: 13),
+                );
+              }
               final item = _cdnResList[index];
               return ValueListenableBuilder(
                 valueListenable: item,

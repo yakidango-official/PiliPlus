@@ -562,4 +562,7 @@ enum DownloadStatus {
   const DownloadStatus(this.message);
 
   bool get isDownloading => index <= 3;
+
+  bool get isFailed =>
+      index >= failDownload.index && index <= failPlayUrl.index;
 }

@@ -68,6 +68,7 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:collection/collection.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -2072,11 +2073,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   Future<void> _screenshotWebp() async {
     final videoInfo = videoDetailController.data;
     final ids = videoInfo.dash!.video!.availableVideoQualities;
-    final video = videoDetailController.findVideoByQa(ids.min);
+    VideoItem video = videoDetailController.findVideoByQa(ids.min);
 
-    String? url = video.baseUrl;
-    if (url == null) return;
-    VideoQuality qa = video.quality;
+    if (video.playUrls.isEmpty) return;
 
     final ctr = plPlayerController;
     final theme = Theme.of(context);
@@ -2110,11 +2109,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                 ),
                 PopupMenuText(
                   title: '选择画质',
-                  value: () => qa.code,
+                  value: () => video.quality.code,
                   onSelected: (value) {
-                    final video = videoDetailController.findVideoByQa(value);
-                    url = video.baseUrl;
-                    qa = video.quality;
+                    video = videoDetailController.findVideoByQa(value);
                     return false;
                   },
                   itemBuilder: (context) => videoInfo.supportFormats!
@@ -2126,7 +2123,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                         ),
                       )
                       .toList(),
-                  getSelectTitle: (_) => qa.shortDesc,
+                  getSelectTitle: (_) => video.quality.shortDesc,
                 ),
                 PopupMenuText(
                   title: 'webp预设',
@@ -2175,17 +2172,20 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         '${ctr.cid}-${segment.first.toStringAsFixed(3)}_${segment.second.toStringAsFixed(3)}.webp';
     final file = '$tmpDirPath/$name';
 
+    // 和播放用同一套取流方式
+    final session = videoDetailController.openVideo(video);
     final mpv = MpvConvertWebp(
-      url!,
+      session?.urls.single ?? VideoUtils.getCdnUrls(video.playUrls).first,
       file,
       segment.first,
       segment.second,
       progress: progress,
       preset: preset,
     );
-    final future = mpv.convert().whenComplete(
-      () => SmartDialog.dismiss(status: SmartStatus.loading),
-    );
+    final future = mpv.convert().whenComplete(() {
+      session?.close();
+      SmartDialog.dismiss(status: SmartStatus.loading);
+    });
 
     SmartDialog.showLoading(
       backType: SmartBackType.normal,

@@ -32,11 +32,14 @@ abstract final class VideoUtils {
   );
 
   /// 依次尝试的地址，前一个打不开才用下一个。
-  /// 先用设置的 CDN，再用接口给出的其他地址
+  /// [CDNService.auto] 时按接口给出的顺序，base 在前；否则先用设置的 CDN，再用其他地址
   static List<String> getCdnUrls(
     Iterable<String> urls, {
     bool isAudio = false,
   }) {
+    if (cdnService == CDNService.auto && !(isAudio && disableAudioCDN)) {
+      return urls.toList();
+    }
     final first = getCdnUrl(urls, isAudio: isAudio);
     return [first, ...urls.where((url) => url != first)];
   }
@@ -47,6 +50,11 @@ abstract final class VideoUtils {
     bool isAudio = false,
   }) {
     defaultCDNService ??= cdnService;
+
+    // 「自动」没有指定主机，只取一个地址时同「备用URL」
+    if (defaultCDNService == CDNService.auto) {
+      defaultCDNService = CDNService.backupUrl;
+    }
 
     if (defaultCDNService == CDNService.baseUrl) {
       return urls.first;

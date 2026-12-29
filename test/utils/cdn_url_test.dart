@@ -65,6 +65,17 @@ void main() {
     );
   });
 
+  test('auto offers every API URL without changing any bytes', () {
+    VideoUtils.cdnService = CDNService.auto;
+    const urls = [mcdn, cosov, akamai];
+    expect(VideoUtils.getCdnUrls(urls), urls);
+    expect(VideoUtils.getCdnUrls(urls, isAudio: true), urls);
+
+    VideoUtils.disableAudioCDN = true;
+    expect(VideoUtils.getCdnUrls(urls), urls);
+    expect(VideoUtils.getCdnUrls(urls, isAudio: true), [cosov, mcdn, akamai]);
+  });
+
   test('other services try the configured CDN first, then the API URLs', () {
     const urls = [mcdn, cosov, akamai];
     VideoUtils.cdnService = CDNService.backupUrl;
@@ -76,6 +87,20 @@ void main() {
 
     VideoUtils.disableAudioCDN = true;
     expect(VideoUtils.getCdnUrls(urls, isAudio: true), [cosov, mcdn, akamai]);
+  });
+
+  test('auto selects the same single URL as backup', () {
+    VideoUtils.cdnService = CDNService.auto;
+    for (final urls in const [
+      [mcdn, cosov, akamai],
+      [cosov, akamai],
+      [mcdn],
+    ]) {
+      expect(
+        VideoUtils.getCdnUrl(urls),
+        VideoUtils.getCdnUrl(urls, defaultCDNService: CDNService.backupUrl),
+      );
+    }
   });
 
   test('other configured mirrors retain their existing behavior', () {

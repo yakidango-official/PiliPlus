@@ -30,6 +30,7 @@ import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/screenshot_layout.dart';
+import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
@@ -978,7 +979,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       audioFilterExtras(volume, map: extras);
     }
 
+    // mpv 0.40 起把 EDL 都当作播放列表文件，不让里面引用自定义协议，以防来历不明的文件乱用。
+    // 这里的 EDL 是上面自己拼的，引用 cdn:// 时放行，同 0.39 及以前
+    if (video.startsWith('edl://') && video.contains('cdn://')) {
+      extras['load-unsafe-playlists'] = 'yes';
+    }
+
     assert(!isLive || seekTo == null);
+    CdnSource.attach(player.ctx);
     await player.open(
       Media(
         video,
@@ -987,6 +995,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ),
       play: false,
     );
+  }
+
+  /// 播放进度。还没加载出来时播放器给出的是 0，这时取打开时指定的起点
+  Duration? get currentPosition {
+    final player = _videoPlayerController;
+    if (player == null) return null;
+    final state = player.state;
+    return state.position == .zero && state.duration == .zero
+        ? player.current.lastOrNull?.start ?? .zero
+        : state.position;
   }
 
   Future<void>? refreshPlayer() {
@@ -998,8 +1016,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return null;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
-      var media = ctr.current.last;
-      if (!isLive) media = media.copyWith(start: ctr.state.position);
+      final media = ctr.current.last.copyWith(start: currentPosition);
       return ctr.open(media, play: true);
     }
     return null;
@@ -1207,7 +1224,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             return;
           }
           if (!kDebugMode) {
-            Utils.reportError('$event\n${player.state.playlist}');
+            Utils.reportError(
+              CdnSource.restoreUrls('$event\n${player.state.playlist}'),
+            );
           }
           // SmartDialog.showToast('视频加载错误, $event');
         }

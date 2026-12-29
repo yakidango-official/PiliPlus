@@ -9,6 +9,7 @@ import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/sponsor_block.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
@@ -20,15 +21,18 @@ import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/services/download/download_manager.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
+import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/danmaku_utils.dart';
 import 'package:PiliPlus/utils/extension/file_ext.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/subtitle_utils.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter/foundation.dart'
     show kDebugMode, debugPrint, VoidCallback;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -78,6 +82,7 @@ class DownloadService extends GetxService {
   void onInit() {
     super.onInit();
     initDownloadList();
+    ConnectivityUtils.onSwitched.listen((_) => _onNetworkSwitched());
   }
 
   void initDownloadList() {
@@ -320,7 +325,35 @@ class DownloadService extends GetxService {
   Future<void> queueDownload(BiliDownloadEntryInfo entry) {
     return _downloadLock.synchronized(() {
       _retryCount = 0;
+      _pausedByNetwork = null;
       return _prepareDownload(entry);
+    });
+  }
+
+  /// 因为换到移动网络而暂停的任务
+  BiliDownloadEntryInfo? _pausedByNetwork;
+
+  static Future<bool> get _isWiFi async =>
+      PlatformUtils.isDesktop || await ConnectivityUtils.isWiFi;
+
+  /// [CDNService.auto] 时，换到移动网络就暂停，免得用掉流量，回到 Wi-Fi 后继续。
+  /// 断网时任务会失败，恢复后也一样继续；用户自己暂停的不动。
+  Future<void> _onNetworkSwitched() async {
+    if (VideoUtils.cdnService != CDNService.auto) return;
+    await Request.networkReset;
+    final isWiFi = await _isWiFi;
+    // 任务还在准备时，等它开始下载后再暂停
+    await _downloadLock.synchronized(() async {
+      final entry = curDownload.value;
+      if (entry == null) return;
+      if (!isWiFi) {
+        if (entry.status.isDownloading) {
+          _pausedByNetwork = entry;
+          await cancelDownload(isDelete: false, downloadNext: false);
+        }
+      } else if (entry == _pausedByNetwork || entry.status.isFailed) {
+        queueDownload(entry);
+      }
     });
   }
 

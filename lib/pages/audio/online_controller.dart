@@ -11,6 +11,7 @@ import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart'
         ResponseUrl;
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/pages/audio/base_controller.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart'
     show FavMixin;
@@ -18,6 +19,7 @@ import 'package:PiliPlus/pages/dynamics_repost/view.dart';
 import 'package:PiliPlus/pages/main_reply/view.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/triple_mixin.dart';
+import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
@@ -55,6 +57,8 @@ class OnlineAudioController extends GetxController
   late final bool isUgc = itemType == 1;
 
   late int cacheAudioQa;
+
+  CdnSession? _cdnSession;
 
   @override
   late final isLogin = Accounts.main.isLogin;
@@ -94,6 +98,12 @@ class OnlineAudioController extends GetxController
         _queryPlayUrl();
       }
     });
+  }
+
+  @override
+  void onClose() {
+    _cdnSession?.close();
+    super.onClose();
   }
 
   @override
@@ -172,19 +182,23 @@ class OnlineAudioController extends GetxController
 
   Future<bool> _queryPlayUrl() async {
     _querySponsorBlock();
+    final (itemType, oid, subId) = (this.itemType, this.oid, this.subId);
+    Future<LoadingState<PlayURLResp>> request() => AudioGrpc.audioPlayUrl(
+      itemType: itemType,
+      oid: oid,
+      subId: subId,
+    );
     final LoadingState<PlayURLResp> res;
     isPreparing = true;
     try {
-      res = await AudioGrpc.audioPlayUrl(
-        itemType: itemType,
-        oid: oid,
-        subId: subId,
-      );
+      final sourceStarted = CdnSource.ensureStarted();
+      res = await request();
+      await sourceStarted;
     } finally {
       isPreparing = false;
     }
     if (res case Success(:final response)) {
-      _onPlay(response);
+      _onPlay(response, request);
       return true;
     } else {
       res.toast();
@@ -192,29 +206,58 @@ class OnlineAudioController extends GetxController
     }
   }
 
-  void _onPlay(PlayURLResp data) {
+  CdnTrack? _targetAudio(PlayURLResp data) {
     final PlayInfo? playInfo = data.playerInfo.values.firstOrNull;
     if (playInfo != null) {
       if (playInfo.hasPlayDash()) {
         final playDash = playInfo.playDash;
         final audios = playDash.audio;
         if (audios.isEmpty) {
-          return;
+          return null;
         }
-        position.value = 0;
         final audio = audios.findTargetMedia((e) => e.id, cacheAudioQa);
-        onOpenMedia(VideoUtils.getCdnUrl(audio.playUrls));
+        return CdnTrack(
+          VideoUtils.getCdnUrls(audio.playUrls),
+          headers: playerHeaders(true),
+          bitrate: audio.bandwidth,
+          isAudio: true,
+          race: VideoUtils.cdnService == CDNService.auto,
+        );
       } else if (playInfo.hasPlayUrl()) {
         final playUrl = playInfo.playUrl;
         final durls = playUrl.durl;
         if (durls.isEmpty) {
-          return;
+          return null;
         }
         final durl = durls.first;
-        position.value = 0;
-        onOpenMedia(VideoUtils.getCdnUrl(durl.playUrls));
+        return CdnTrack(
+          VideoUtils.getCdnUrls(durl.playUrls),
+          headers: playerHeaders(true),
+          bitrate: durl.bitrate,
+          isAudio: true,
+        );
       }
     }
+    return null;
+  }
+
+  void _onPlay(
+    PlayURLResp data,
+    Future<LoadingState<PlayURLResp>> Function() request,
+  ) {
+    final audio = _targetAudio(data);
+    if (audio == null || isClosed) return;
+    position.value = 0;
+    _cdnSession?.close();
+    _cdnSession = CdnSource.open(
+      [audio],
+      onRenew: () async {
+        final data = (await request()).dataOrNull;
+        final audio = data == null ? null : _targetAudio(data);
+        return audio == null ? null : [audio];
+      },
+    );
+    onOpenMedia(_cdnSession?.urls.single ?? audio.urls.first);
   }
 
   @override
@@ -544,6 +587,9 @@ extension on DashItem {
 }
 
 extension on ResponseUrl {
+  /// bit/s，未知为 0
+  int get bitrate => length > 0 ? (size * 8000 ~/ length).toInt() : 0;
+
   Iterable<String> get playUrls sync* {
     yield url;
     yield* backupUrl;

@@ -240,6 +240,12 @@ class Durl {
     );
   }
 
+  /// bit/s，未知为 0
+  int get bitrate => switch ((size, length)) {
+    (final size?, final length?) when length > 0 => size * 8000 ~/ length,
+    _ => 0,
+  };
+
   Iterable<String> get playUrls sync* {
     if (url?.isNotEmpty == true) yield url!;
     if (backupUrl?.isNotEmpty == true) yield* backupUrl!;
