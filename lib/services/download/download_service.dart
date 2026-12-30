@@ -682,8 +682,10 @@ class DownloadService extends GetxService {
       final noVolumeBefore = entry.volume == null;
 
       final qaBefore = entry.preferedVideoQuality;
+      final lastVideo = await _lastVideo(entry);
       final mediaFileInfo = await DownloadHttp.getVideoUrl(
         entry: entry,
+        last: lastVideo,
         ep: entry.ep,
         source: entry.source,
         pageData: entry.pageData,
@@ -724,9 +726,14 @@ class DownloadService extends GetxService {
           break;
         case Type2 mediaFileInfo:
           final video = mediaFileInfo.video.first;
+          final videoPath = path.join(videoDir.path, PathUtils.videoNameType2);
+          if (lastVideo != null && lastVideo.codecid != video.codecid) {
+            // 没下完的那一路已经没有了，换了编码接不上，重新下
+            await File(videoPath).tryDel();
+          }
           _downloadManager = DownloadManager(
             urls: [video.baseUrl, ...?video.backupUrl],
-            path: path.join(videoDir.path, PathUtils.videoNameType2),
+            path: videoPath,
             onReceiveProgress: _onReceive,
             onDone: _onDone,
           );
@@ -755,6 +762,21 @@ class DownloadService extends GetxService {
       if (kDebugMode) {
         debugPrint('get download url error: $e\n\n$s');
       }
+    }
+  }
+
+  /// 没下完的视频是哪一路流
+  Future<Type2File?> _lastVideo(BiliDownloadEntryInfo entry) async {
+    final videoDir = path.join(entry.entryDirPath, entry.typeTag);
+    if (!File(path.join(videoDir, PathUtils.videoNameType2)).existsSync()) {
+      return null;
+    }
+    try {
+      final json = await File(path.join(videoDir, _indexFile)).readAsString();
+      return Type2.fromJson(jsonDecode(json)).video.first;
+    } catch (e) {
+      if (kDebugMode) debugPrint('last video: $e');
+      return null;
     }
   }
 

@@ -11,6 +11,7 @@ import 'package:PiliPlus/services/download/download_manager.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
@@ -252,11 +253,15 @@ void main() {
     late BiliDownloadEntryInfo entry;
     late int playUrlCount;
 
-    /// 第 n 次 playurl 返回的视频、音频主机
+    /// 第 n 次 playurl 返回的视频（1080P AVC）、音频主机
     late List<(List<String>, List<String>)> playUrls;
+
+    /// 其他视频的画质、编码、主机
+    late List<(int, int, String)> otherVideos;
 
     setUp(() async {
       playUrlCount = 0;
+      otherVideos = const [];
       final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => api.close(force: true));
       hosts.ports['api.bilibili.com'] = api.port;
@@ -264,9 +269,14 @@ void main() {
         final response = request.response..headers.contentType = .json;
         if (request.uri.path.endsWith('/playurl')) {
           final (video, audio) = playUrls[playUrlCount++];
-          Map<String, Object> item(int id, List<String> hosts) => {
+          Map<String, Object> item(
+            int id,
+            List<String> hosts, [
+            int codecid = 7,
+          ]) => {
             'id': id,
-            'codecs': 'avc1.640028',
+            'codecs': codecid == 7 ? 'avc1.640028' : 'hev1.1.6.L150',
+            'codecid': codecid,
             'base_url': 'http://${hosts.first}/$id.m4s',
             'backup_url': [for (final e in hosts.skip(1)) 'http://$e/$id.m4s'],
           };
@@ -279,12 +289,16 @@ void main() {
                 'support_formats': [
                   {
                     'quality': 80,
-                    'codecs': ['avc1.640028'],
+                    'codecs': ['avc1.640028', 'hev1.1.6.L150'],
                   },
                 ],
                 'dash': {
                   'duration': 1,
-                  'video': [item(80, video)],
+                  'video': [
+                    if (video.isNotEmpty) item(80, video),
+                    for (final (id, codecid, host) in otherVideos)
+                      item(id, [host], codecid),
+                  ],
                   'audio': [item(30280, audio)],
                 },
               },
@@ -371,6 +385,67 @@ void main() {
 
       await download();
       expect(playUrlCount, 8);
+    });
+
+    /// 下到 100000 字节时暂停
+    Future<void> pauseHalfway() async {
+      a.hangAfter = 100000;
+      service.queueDownload(entry);
+      final video = File(
+        '${entry.entryDirPath}/80/${PathUtils.videoNameType2}',
+      );
+      while (!video.existsSync() || video.lengthSync() < 100000) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await service.cancelDownload(isDelete: false, downloadNext: false);
+      expect(entry.status, DownloadStatus.pause);
+      a.hangAfter = null;
+    }
+
+    test('暂停后改了首选的编码，接着下原来的', () async {
+      final hevc = await serve('hevc.test', Uint8List(data.length * 2));
+      otherVideos = [(80, 12, 'hevc.test')];
+      playUrls = List.filled(3, (['a.test'], ['b.test']));
+      await pauseHalfway();
+
+      addTearDown(() => GStorage.setting.delete(SettingBoxKey.preferCodecs));
+      await GStorage.setting.put(SettingBoxKey.preferCodecs, ['HEVC']);
+      await download();
+      expect(entry.isCompleted, isTrue);
+      expect(a.requests, [0, 99999]);
+      expect(hevc.requests, isEmpty);
+      expect(read(PathUtils.videoNameType2), data);
+    });
+
+    test('暂停后原来的编码没有了，删掉重下', () async {
+      final hevcData = Uint8List(data.length * 2);
+      final hevc = await serve('hevc.test', hevcData);
+      playUrls = [
+        (['a.test'], ['b.test']),
+        ([], ['b.test']),
+      ];
+      await pauseHalfway();
+
+      otherVideos = [(80, 12, 'hevc.test')];
+      await download();
+      expect(entry.isCompleted, isTrue);
+      expect(a.requests, [0]);
+      expect(hevc.requests, [0]);
+      expect(read(PathUtils.videoNameType2), hevcData);
+    });
+
+    test('还没开始下的，按首选的编码选', () async {
+      final hevc = await serve('hevc.test');
+      otherVideos = [(80, 12, 'hevc.test')];
+      addTearDown(() => GStorage.setting.delete(SettingBoxKey.preferCodecs));
+      await GStorage.setting.put(SettingBoxKey.preferCodecs, ['HEVC']);
+      playUrls = [
+        (['a.test'], ['b.test']),
+      ];
+      await download();
+      expect(entry.isCompleted, isTrue);
+      expect(a.requests, isEmpty);
+      expect(hevc.requests, [0]);
     });
 
     test('其他 CDN 设置也一样重试', () async {

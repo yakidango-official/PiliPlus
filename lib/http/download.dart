@@ -16,8 +16,10 @@ abstract final class DownloadHttp {
   static const String referer = "https://www.bilibili.com/";
   static const String userAgent = "Bilibili Freedoooooom/MarkII";
 
+  /// [last] 是没下完的那一路流
   static Future<BiliDownloadMediaInfo> getVideoUrl({
     required BiliDownloadEntryInfo entry,
+    Type2File? last,
     SourceInfo? source,
     PageInfo? pageData,
     EpInfo? ep,
@@ -47,13 +49,18 @@ abstract final class DownloadHttp {
       entry.volume = response.volume;
 
       if (dash != null) {
+        final videoList = dash.video!;
+        // 接着下没下完的那一路
+        final candidates = videoList
+            .where((e) => e.id == last?.id && e.codecid == last?.codecid)
+            .toList();
         final (
           int targetQuality,
           FormatItem targetFormat,
           VideoDecodeFormatType targetDecode,
           VideoItem videoDash,
         ) = VideoUtils.findTargetVideo(
-          dash.video!,
+          candidates.isEmpty ? videoList : candidates,
           entry.preferedVideoQuality,
           response.acceptQuality,
           response.supportFormats!,
