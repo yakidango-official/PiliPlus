@@ -9,6 +9,7 @@ import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
 import 'package:PiliPlus/utils/filtering_text.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -84,15 +85,13 @@ List<SettingsModel> get videoSettings => [
   NormalModel(
     title: '默认画质',
     leading: const Icon(Icons.video_settings_outlined),
-    getSubtitle: () =>
-        '当前画质：${VideoQuality.fromCode(Pref.defaultVideoQa).desc}',
+    getSubtitle: () => _videoQaDesc(Pref.defaultVideoQa),
     onTap: _showVideoQaDialog,
   ),
   NormalModel(
     title: '蜂窝网络画质',
     leading: const Icon(Icons.video_settings_outlined),
-    getSubtitle: () =>
-        '当前画质：${VideoQuality.fromCode(Pref.defaultVideoQaCellular).desc}',
+    getSubtitle: () => _videoQaDesc(Pref.defaultVideoQaCellular),
     onTap: _showVideoCellularQaDialog,
   ),
   NormalModel(
@@ -190,6 +189,11 @@ List<SettingsModel> get videoSettings => [
     onTap: _showHwDecDialog,
   ),
 ];
+
+String _videoQaDesc(int code) {
+  final desc = '当前画质：${VideoQuality.fromCode(code).desc}';
+  return PlatformUtils.isMobile ? '$desc，设备不支持的会自动跳过，仍可手动选择' : desc;
+}
 
 Future<void> _showCDNDialog(BuildContext context, VoidCallback setState) async {
   final res = await showDialog<CDNService>(

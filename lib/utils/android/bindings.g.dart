@@ -866,6 +866,33 @@ extension type AndroidHelper._(jni$_.JObject _$this) implements jni$_.JObject {
       _id_get$isChromeOS.pointer,
     ).boolean;
   }
+
+  static final _id_fnval = _class.staticMethodId(
+    r'fnval',
+    r'()I',
+  );
+
+  static final _fnval =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JniResult Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+              )
+            >
+          >('globalEnv_CallStaticIntMethod')
+          .asFunction<
+            jni$_.JniResult Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+            )
+          >();
+
+  /// from: `static public int fnval()`
+  static core$_.int fnval() {
+    final _$$classRef = _class.reference;
+    return _fnval(_$$classRef.pointer, _id_fnval.pointer).integer;
+  }
 }
 
 final class $AndroidHelper$Type$ extends jni$_.JType<AndroidHelper> {

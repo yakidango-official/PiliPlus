@@ -50,10 +50,15 @@ abstract final class DownloadHttp {
 
       if (dash != null) {
         final videoList = dash.video!;
-        // 接着下没下完的那一路
-        final candidates = videoList
+        // 接着下没下完的那一路。否则先找选好的画质，手动选的不看设备是否支持
+        var candidates = videoList
             .where((e) => e.id == last?.id && e.codecid == last?.codecid)
             .toList();
+        if (candidates.isEmpty) {
+          candidates = videoList
+              .where((e) => e.id == entry.preferedVideoQuality)
+              .toList();
+        }
         final (
           int targetQuality,
           FormatItem targetFormat,

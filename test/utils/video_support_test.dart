@@ -1,0 +1,236 @@
+import 'dart:io';
+
+import 'package:PiliPlus/models/common/video/video_decode_type.dart';
+import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/video_support.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
+
+void main() {
+  const avc = 7, hevc = 12, av1 = 13;
+
+  // fnval 的各位：DASH 16、HEVC 4、HDR 64、4K 128、杜比全景声 256、
+  // 杜比视界 512、8K 1024、AV1 2048
+  const full = 16 | 4 | 64 | 128 | 256 | 512 | 1024 | 2048;
+  const hdr4K = 16 | 4 | 64 | 128 | 256;
+  const hevc1080 = 16 | 4 | 256;
+  const avcOnly = 16 | 256;
+
+  late Directory tempDir;
+
+  setUpAll(() async {
+    tempDir = await Directory.systemTemp.createTemp('piliplus-support-test-');
+    Hive.init(tempDir.path);
+    GStorage.setting = await Hive.openBox('setting');
+  });
+
+  tearDown(() async {
+    VideoSupport.device = null;
+    await GStorage.setting.clear();
+  });
+
+  tearDownAll(() async {
+    await Hive.close();
+    await tempDir.delete(recursive: true);
+  });
+
+  /// playurl 返回的流，同一画质的编码顺序同接口
+  PlayUrlModel playUrl(Map<int, List<int>> formats) => PlayUrlModel.fromJson({
+    'accept_quality': formats.keys.toList(),
+    'support_formats': [
+      for (final MapEntry(key: id, value: codecids) in formats.entries)
+        {
+          'quality': id,
+          'codecs': [for (final e in codecids) _codecs[e]],
+        },
+    ],
+    'dash': {
+      'duration': 0,
+      'video': [
+        for (final MapEntry(key: id, value: codecids) in formats.entries)
+          for (final e in codecids)
+            {'id': id, 'codecid': e, 'codecs': _codecs[e]},
+      ],
+    },
+  });
+
+  (int, int?) select(
+    Map<int, List<int>> formats, {
+    int quality = 127,
+    List<VideoDecodeFormatType>? codecs,
+  }) {
+    final data = playUrl(formats);
+    final (id, format, decode, video) = VideoUtils.findTargetVideo(
+      data.dash!.video!,
+      quality,
+      data.acceptQuality,
+      data.supportFormats!,
+      codecs ?? Pref.preferCodecs,
+    );
+    expect(id, video.id);
+    expect(format.quality, video.id);
+    expect(decode.codes.any(video.codecs!.startsWith), isTrue);
+    return (video.id, video.codecid);
+  }
+
+  const all = [av1, avc, hevc];
+  const dolby = {
+    126: [hevc],
+    125: [hevc],
+    120: all,
+    112: all,
+    80: all,
+  };
+  const eightK = {
+    127: [av1, hevc],
+    120: all,
+    80: all,
+  };
+
+  test('有 HEVC 的硬件解码器时默认优先用它', () async {
+    const avcFirst = <VideoDecodeFormatType>[.AVC, .AV1];
+    const hevcFirst = <VideoDecodeFormatType>[.HEVC, .AVC, .AV1];
+
+    // 不知道有没有
+    expect(Pref.preferCodecs, avcFirst);
+
+    VideoSupport.device = hdr4K;
+    expect(Pref.preferCodecs, hevcFirst);
+    expect(Pref.preferCodecsCellular, hevcFirst);
+
+    VideoSupport.device = avcOnly;
+    expect(Pref.preferCodecs, avcFirst);
+
+    // 用户自己设置的不变
+    VideoSupport.device = hdr4K;
+    await GStorage.setting.put(SettingBoxKey.preferCodecs, ['AVC']);
+    expect(Pref.preferCodecs, [VideoDecodeFormatType.AVC]);
+    expect(Pref.preferCodecsCellular, [VideoDecodeFormatType.AVC]);
+  });
+
+  test('自动选时跳过屏幕不支持的杜比视界、HDR', () {
+    VideoSupport.device = full;
+    expect(select(dolby), (126, hevc));
+    VideoSupport.device = hdr4K;
+    expect(select(dolby), (125, hevc));
+    VideoSupport.device = hdr4K & ~64;
+    expect(select(dolby), (120, hevc));
+  });
+
+  test('自动选时跳过解码器不支持的 8K、4K', () {
+    VideoSupport.device = full;
+    expect(select(eightK), (127, hevc));
+    VideoSupport.device = hdr4K;
+    expect(select(eightK), (120, hevc));
+    VideoSupport.device = hevc1080;
+    expect(select(eightK), (80, hevc));
+    VideoSupport.device = avcOnly;
+    expect(select(eightK), (80, avc));
+  });
+
+  test('4K 以上不用设备没有硬件解码器的编码', () {
+    const codecs = [VideoDecodeFormatType.AV1, VideoDecodeFormatType.HEVC];
+    VideoSupport.device = full;
+    expect(select(eightK, codecs: codecs), (127, av1));
+    VideoSupport.device = full & ~2048;
+    expect(select(eightK, codecs: codecs), (127, hevc));
+    expect(
+      select(const {
+        127: [av1],
+        80: all,
+      }, codecs: codecs),
+      (80, av1),
+    );
+  });
+
+  test('1080P 及以下按设置的编码选', () {
+    VideoSupport.device = hdr4K;
+    const formats = {
+      116: all,
+      80: all,
+      32: [av1],
+    };
+    expect(select(formats, codecs: [.AV1]), (116, av1));
+    expect(select(formats, quality: 80, codecs: [.AVC]), (80, avc));
+    expect(select(formats, quality: 32), (32, av1));
+  });
+
+  test('跳过后仍以设置的画质为上限', () {
+    VideoSupport.device = hdr4K & ~64;
+    expect(select(dolby, quality: 126), (120, hevc));
+    expect(select(dolby, quality: 125), (120, hevc));
+    expect(select(dolby, quality: 116), (112, hevc));
+    // 都比设置的高
+    expect(select(dolby, quality: 32), (80, hevc));
+  });
+
+  test('都播放不了时不跳过', () {
+    VideoSupport.device = avcOnly;
+    expect(
+      select(const {
+        126: [hevc],
+      }),
+      (126, hevc),
+    );
+  });
+
+  test('没有判断、关了硬解时不跳过', () async {
+    expect(select(dolby), (126, hevc));
+    VideoSupport.device = avcOnly;
+    await GStorage.setting.put(SettingBoxKey.enableHA, false);
+    expect(select(dolby), (126, hevc));
+    expect(Pref.preferCodecs.first, VideoDecodeFormatType.AVC);
+    expect(VideoSupport.fnval, 4048);
+  });
+
+  test('列表随带的地址按设备能播放的要', () {
+    expect(VideoSupport.fnval, 4048);
+    VideoSupport.device = hdr4K;
+    expect(VideoSupport.fnval, 468);
+  });
+
+  // 列表列出视频的所有画质，不管设备能不能播放
+  test('列表随带的地址是设备能播放的最高画质时可以用', () {
+    List<(int, int?)>? used(Map<int, List<int>> included, {int max = 127}) {
+      final data = playUrl(included)
+        ..supportFormats = [
+          for (final e in [127, 126, 125, 120, 116, 80, 64])
+            FormatItem(quality: e),
+        ];
+      return data
+          .limitQuality(max, isLogin: true, isVip: true)
+          ?.dash!
+          .video!
+          .map((e) => (e.id, e.codecid))
+          .toList();
+    }
+
+    const two = {
+      120: [avc, hevc],
+      64: [avc, hevc],
+    };
+    VideoSupport.device = full;
+    expect(used(two), isNull);
+    VideoSupport.device = hdr4K;
+    expect(used(two), isNull);
+    VideoSupport.device = hdr4K & ~64;
+    expect(used(two), hasLength(4));
+    VideoSupport.device = hevc1080;
+    expect(used(two), isNull);
+    // 只带了播放不了的编码
+    VideoSupport.device = hdr4K & ~64;
+    expect(
+      used(const {
+        120: [av1],
+        64: [avc],
+      }),
+      isNull,
+    );
+  });
+}
+
+const _codecs = {7: 'avc1.640033', 12: 'hev1.1.6.L153.90', 13: 'av01.0.12M.08'};

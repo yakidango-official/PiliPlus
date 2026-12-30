@@ -9,6 +9,7 @@ import 'package:PiliPlus/models/video/play/url.dart'
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 
 (String userAgent, String? referer) playerHeaders(bool grpc) {
@@ -205,6 +206,15 @@ abstract final class VideoUtils {
   ) {
     assert(videoList.isNotEmpty);
 
+    // 播放不了的留给用户手动选
+    final playable = videoList
+        .where((e) => VideoSupport.canPlay(e.id, e.codecid))
+        .toList();
+    if (playable.isNotEmpty && playable.length < videoList.length) {
+      videoList = playable;
+      acceptQuality = null;
+    }
+
     final targetQuality = _findAvailableVideoQuality(
       videoList,
       acceptQuality,
@@ -216,14 +226,14 @@ abstract final class VideoUtils {
       orElse: () => supportFormats.first,
     );
 
-    final targetDecode = VideoUtils.selectCodec(
-      targetFormat.codecs!,
-      preferCodecs,
-    );
-
     final targetQaVideoList = videoList
         .where((e) => e.id == targetQuality)
         .toList();
+
+    final targetDecode = VideoUtils.selectCodec(
+      targetQaVideoList.map((e) => e.codecs!),
+      preferCodecs,
+    );
 
     final targetVideo = targetQaVideoList.firstWhere(
       (e) => targetDecode.codes.any(e.codecs!.startsWith),

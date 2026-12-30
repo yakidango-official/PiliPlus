@@ -26,6 +26,7 @@ import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -69,7 +70,10 @@ class _DownloadPanelState extends State<DownloadPanel> {
 
   late final cidSet = widget.cidSet;
   bool _audioOnly = false;
-  VideoQuality _quality = VideoQuality.fromCode(Pref.defaultVideoQa);
+  // 默认的跳过设备不支持的，仍可手动选
+  VideoQuality _quality = VideoQuality.values.firstWhere(
+    (e) => e.code <= Pref.defaultVideoQa && VideoSupport.canPlay(e.code),
+  );
   AudioQuality _audioQuality = AudioQuality.fromCode(Pref.defaultAudioQa);
 
   late ThemeData theme;

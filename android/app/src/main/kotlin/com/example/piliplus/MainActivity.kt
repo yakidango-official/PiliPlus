@@ -1,10 +1,12 @@
 package com.example.piliplus
 
 import android.content.res.Configuration
+import android.media.MediaCodecList
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager.LayoutParams
 import com.ryanheise.audioservice.AudioServiceActivity
+import kotlin.concurrent.thread
 
 class MainActivity : AudioServiceActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -15,6 +17,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 启动时先在后台查好解码器。第一次要几十毫秒，之后系统有缓存，点开视频时不用等
+        thread { runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS) } }
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode =

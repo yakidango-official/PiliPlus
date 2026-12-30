@@ -41,6 +41,7 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flex_seed_scheme/flex_seed_scheme.dart' show FlexSchemeVariant;
 import 'package:flutter/foundation.dart';
@@ -248,7 +249,11 @@ abstract final class Pref {
     if (codecs is List) {
       return codecs.map((i) => VideoDecodeFormatType.values.byName(i)).toList();
     }
-    return const <VideoDecodeFormatType>[.AVC, .AV1];
+    // 设备有 HEVC 的硬件解码器时优先用它：平均画质和 AVC 一样，流量约为六成。
+    // 不知道有没有时先用 AVC
+    return VideoSupport.hasHevcDecoder
+        ? const [.HEVC, .AVC, .AV1]
+        : const [.AVC, .AV1];
   }
 
   static List<VideoDecodeFormatType> get preferCodecsCellular {

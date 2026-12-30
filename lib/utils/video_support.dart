@@ -1,0 +1,74 @@
+import 'dart:io' show Platform;
+
+import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/utils/android/bindings.g.dart';
+import 'package:PiliPlus/utils/darwin/video_helper.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:flutter/foundation.dart'
+    show kDebugMode, debugPrint, visibleForTesting;
+
+/// 设备能播放的格式，用 playurl 的 `fnval` 表示。
+///
+/// playurl 仍取全部的格式：播不了的留给用户手动选，自动选时跳过
+abstract final class VideoSupport {
+  static const _hevc = 4;
+  static const _hdr = 64;
+  static const _fourK = 128;
+  static const _dolbyVision = 512;
+  static const _eightK = 1024;
+  static const _av1 = 2048;
+
+  /// 各画质需要的格式。1080P 及以下没有要求
+  static final _formats = {
+    VideoQuality.hdrVivid.code: _hdr,
+    VideoQuality.super8k.code: _eightK,
+    VideoQuality.dolbyVision.code: _dolbyVision,
+    VideoQuality.hdr.code: _hdr,
+    VideoQuality.super4K.code: _fourK,
+  };
+
+  /// Windows 和 Linux 不判断，为 null
+  @visibleForTesting
+  static int? device = _query();
+
+  static int? _query() {
+    try {
+      if (Platform.isAndroid) return AndroidHelper.fnval();
+      if (PlatformUtils.isDarwin) {
+        // 16 是 DASH，256 是杜比全景声。系统没有接口可查解码器支持的尺寸，4K、8K 不限制
+        return 16 |
+            256 |
+            _fourK |
+            _eightK |
+            (DarwinVideoHelper.hasHardwareDecoder('hvc1') ? _hevc : 0) |
+            (DarwinVideoHelper.hasHardwareDecoder('av01') ? _av1 : 0) |
+            (DarwinVideoHelper.isHdrSupported ? _hdr | _dolbyVision : 0);
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('VideoSupport: $e');
+    }
+    return null;
+  }
+
+  /// 关了硬解时与硬件解码器无关，也不判断
+  static int? get _current => device != null && Pref.enableHA ? device : null;
+
+  /// 请求时要的格式，没有判断时是全部
+  static int get fnval => _current ?? 4048;
+
+  static bool get hasHevcDecoder => (_current ?? 0) & _hevc != 0;
+
+  /// 能不能播放画质为 [quality]、编码为 [codecid] 的流
+  static bool canPlay(int quality, [int? codecid]) {
+    final fnval = _current;
+    final format = _formats[quality];
+    if (fnval == null || format == null) return true;
+    final codec = switch (codecid) {
+      12 => _hevc,
+      13 => _av1,
+      _ => 0,
+    };
+    return fnval & (format | codec) == format | codec;
+  }
+}

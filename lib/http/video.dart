@@ -44,6 +44,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:PiliPlus/utils/wbi_sign.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show compute;
@@ -160,7 +161,7 @@ abstract final class VideoHttp {
       'qn':
           PlPlayerController.instance?.cacheVideoQa ??
           (isCellular ? Pref.defaultVideoQaCellular : Pref.defaultVideoQa),
-      'fnval': 4048,
+      'fnval': VideoSupport.fnval,
       'fnver': 0,
       'fourk': 1,
       'force_host': 2,

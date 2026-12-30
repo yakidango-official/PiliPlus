@@ -24,12 +24,17 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
+import android.hardware.display.DisplayManager;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Rational;
+import android.view.Display;
 import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
@@ -349,6 +354,55 @@ public final class AndroidHelper {
         }
         return pm.hasSystemFeature("org.chromium.arc") || pm.hasSystemFeature("org.chromium.arc.device_management")
                 || (Build.DEVICE != null && Build.DEVICE.matches(".+_cheets|cheets_.+"));
+    }
+
+    // 设备能播放的格式，用 playurl 的 fnval 表示：要有硬件解码器，4K 和 8K 看它支持的尺寸，
+    // HDR 和杜比视界还要屏幕支持
+    public static int fnval() {
+        boolean isHdr10 = false;
+        boolean isDolbyVision = false;
+        Display display = getContext().getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        Display.HdrCapabilities hdr = display.getHdrCapabilities();
+        if (hdr != null) {
+            for (int type : hdr.getSupportedHdrTypes()) {
+                isHdr10 |= type == Display.HdrCapabilities.HDR_TYPE_HDR10;
+                isDolbyVision |= type == Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION;
+            }
+        }
+
+        int fnval = 16 | 256; // DASH、杜比全景声
+        for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (codec.isEncoder() || isSoftware(codec)) continue;
+            for (String type : codec.getSupportedTypes()) {
+                if (type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
+                    fnval |= 4;
+                    MediaCodecInfo.CodecCapabilities capabilities = codec.getCapabilitiesForType(type);
+                    MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
+                    if (video.isSizeSupported(3840, 2160)) fnval |= 128;
+                    if (video.isSizeSupported(7680, 4320)) fnval |= 1024;
+                    for (MediaCodecInfo.CodecProfileLevel level : capabilities.profileLevels) {
+                        if (isHdr10 && level.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10) {
+                            fnval |= 64;
+                        }
+                    }
+                } else if (type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_AV1)) {
+                    fnval |= 2048;
+                } else if (isDolbyVision && type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION)) {
+                    fnval |= 512;
+                }
+            }
+        }
+        return fnval;
+    }
+
+    // Android 10 以下只能看名字。c2.android 是系统自带的，其余的同 FFmpeg 的 mediacodec_wrapper.c，
+    // 播放时用的解码器由它选
+    private static boolean isSoftware(MediaCodecInfo codec) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return codec.isSoftwareOnly();
+        String name = codec.getName();
+        return name.startsWith("c2.android.") || name.contains("OMX.google") || name.contains("OMX.ffmpeg")
+                || (name.contains("OMX.SEC") && name.contains(".sw."))
+                || name.equals("OMX.qcom.video.decoder.hevcswvdec");
     }
 
     public static final class ToDart {

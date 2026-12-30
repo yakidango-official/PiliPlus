@@ -5,6 +5,7 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 
@@ -110,8 +111,8 @@ class PlayUrlModel {
     }
   }
 
-  /// 只用接口会选的画质：设置的 [maxQuality] 以内最高的，没登录最高 480P，
-  /// 不是大会员最高 1080P。没带时返回 null，比它高的去掉
+  /// 只用 playurl 返回后会选的画质：设置的 [maxQuality] 以内、设备能播放的最高的，
+  /// 没登录最高 480P，不是大会员最高 1080P。没带时返回 null，比它高的去掉
   PlayUrlModel? limitQuality(
     int maxQuality, {
     required bool isLogin,
@@ -124,10 +125,14 @@ class PlayUrlModel {
         : VideoQuality.high1080.code;
     final best = supportFormats!
         .map((e) => e.quality!)
-        .where((e) => e <= min(limit, maxQuality))
+        .where((e) => e <= min(limit, maxQuality) && VideoSupport.canPlay(e))
         .maxOrNull;
     final videos = dash!.video!;
-    if (!videos.any((e) => e.id == best)) return null;
+    if (!videos.any(
+      (e) => e.id == best && VideoSupport.canPlay(e.id, e.codecid),
+    )) {
+      return null;
+    }
     videos.removeWhere((e) => e.id > best!);
     return this;
   }

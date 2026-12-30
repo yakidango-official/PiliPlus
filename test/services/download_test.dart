@@ -12,6 +12,7 @@ import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
@@ -433,6 +434,25 @@ void main() {
       expect(hevc.requests, [0]);
       expect(read(PathUtils.videoNameType2), hevcData);
     });
+
+    for (final (name, quality, expected) in [
+      ('选好的画质设备不支持也照下', 120, 120),
+      ('没有选好的画质时，跳过设备不支持的', 127, 80),
+    ]) {
+      test(name, () async {
+        addTearDown(() => VideoSupport.device = null);
+        VideoSupport.device = 16;
+        await serve('hevc.test');
+        otherVideos = [(120, 12, 'hevc.test')];
+        playUrls = [
+          (['a.test'], ['b.test']),
+        ];
+        entry.preferedVideoQuality = quality;
+        await download();
+        expect(entry.isCompleted, isTrue);
+        expect(entry.videoQuality, expected);
+      });
+    }
 
     test('还没开始下的，按首选的编码选', () async {
       final hevc = await serve('hevc.test');
