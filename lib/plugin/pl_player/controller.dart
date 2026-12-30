@@ -859,7 +859,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     assert(_videoPlayerController == null);
     final opt = {
       'video-sync': Pref.videoSync,
-      if (Platform.isAndroid) 'ao': Pref.audioOutput,
+      if (Platform.isAndroid) ...{
+        'ao': Pref.audioOutput,
+        // 硬解的画面不经复制直接显示，播放器每拿着一帧，就占用解码器的一个输出缓冲，一共只有十几个。
+        // mpv 默认要多解一帧才能算出当前帧的时长，来不及显示而丢帧时缓冲就会用完，画面从此停住。
+        // 打开后时长按帧率算，不再多占一帧，mpv 自己的硬解直出（vo=mediacodec_embed）也是这样
+        'video-latency-hacks': 'yes',
+      },
     };
     final autosync = Pref.autosync;
     if (autosync != '0') {
