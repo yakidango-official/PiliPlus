@@ -47,6 +47,7 @@ import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
 import 'package:PiliPlus/utils/ios/pip_helper.dart';
+import 'package:PiliPlus/utils/max_screen_size.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
@@ -79,35 +80,54 @@ typedef LiveErrorCallback = void Function({required bool isOpenFailed});
 typedef PlayOwner = ({String tag, Type? type});
 
 /// 提前取换画面时要用的部分，返回播到哪里换，见 [CdnFetcher.prepareSwitch]
-typedef PrepareVideoSwitch = Future<Duration?> Function({
+typedef PrepareVideoSwitch = Future<CdnSwitch?> Function({
   required Duration position,
   required double rate,
-  required Duration taken,
   required bool atOnce,
 });
 
 /// 播放中换成的画面，见 [PlPlayerController.switchVideo]
 class _VideoSwitch {
-  _VideoSwitch(
-    this.surface, {
+  _VideoSwitch({
     required this.prepare,
     required this.onSwitch,
     required this.onSwitched,
     required this.restart,
   });
 
-  /// 画布定好大小时完成，见 [PlPlayerController._resizeSurface]
-  final Future<void>? surface;
-
   final PrepareVideoSwitch prepare;
   final void Function(Duration start) onSwitch;
   final VoidCallback onSwitched;
   final Future<bool>? Function() restart;
 
-  /// 播到这里就换，它也从这里才开始有。还不知道在哪里换时为 null，马上就换时是完整的，为 0
+  /// 播到这里就换，之前没有它。还不知道在哪里换时为 null，马上就换时从头到尾都有，为 0
   Duration? start;
 
-  final done = Completer<bool>();
+  /// 它接在之前的画面的文件里，播放器不用换，见 [CdnSwitch]
+  bool isMixed = false;
+
+  final _done = Completer<bool>();
+  Future<bool> get done => _done.future;
+  void finish(bool isSwitched) {
+    if (!_done.isCompleted) _done.complete(isSwitched);
+  }
+}
+
+/// media_kit 在 Android 上看到画面的大小变了，就把画布也改成那么大，正在画的一帧会错位。
+/// 画布已经由 [PlPlayerController._resizeSurface] 定好大小时，不让它改
+class _VideoConfiguration extends VideoControllerConfiguration {
+  const _VideoConfiguration(
+    this._hasSurface, {
+    super.hwdec,
+    super.enableHardwareAcceleration,
+    super.androidAttachSurfaceAfterVideoParameters,
+  });
+
+  final ValueGetter<bool> _hasSurface;
+
+  /// 它只在这里正好是 gpu 时才改。结尾的逗号表示用不了时再试别的输出
+  @override
+  String? get vo => _hasSurface() ? 'gpu,' : null;
 }
 
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
@@ -788,6 +808,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     double speed = 1.0,
     int? width,
     int? height,
+    // 打开的画面的大小，和播放中最大会换成多大的
+    (int, int)? videoSize,
+    (int, int)? maxVideoSize,
     Duration? duration,
     // 方向
     bool? isVertical,
@@ -835,6 +858,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (_playerCount == 0) {
         return;
       }
+      _surface = _surfaceFor(videoSize, maxVideoSize);
+      // 打开后就会通知取到了哪里
+      buffered.value = seekTo?.inSeconds ?? 0;
       // 配置Player 音轨、字幕等等
       await _createVideoController(dataSource, seekTo, volume, rotate);
 
@@ -847,7 +873,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
 
       updateDuration(duration ?? _videoPlayerController!.state.duration);
-      position.value = buffered.value = seekTo?.inSeconds ?? 0;
+      position.value = seekTo?.inSeconds ?? 0;
 
       dataStatus.value = .loaded;
 
@@ -954,7 +980,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     _videoController = await VideoController.create(
       player,
-      configuration: VideoControllerConfiguration(
+      configuration: _VideoConfiguration(
+        () => _surface != null,
         enableHardwareAcceleration: hwdec != null,
         androidAttachSurfaceAfterVideoParameters: false,
         hwdec: hwdec,
@@ -975,6 +1002,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   late final buffer = Pref.initBuffer(_playbackSpeed.value);
   late final liveBuffer = Pref.initLiveBuffer();
+
+  /// [CdnSource] 缓冲时，播放器只往后读一秒，它读过的就不能再换成别的画质了
+  static const _cacheSecs = '1';
+
+  /// 是不是由 [CdnSource] 缓冲
+  bool get _isBufferedBySource => switch (dataSource) {
+    NetworkSource(videos: _?) => true,
+    _ => false,
+  };
 
   // 配置播放器
   Future<void> _createVideoController(
@@ -1012,8 +1048,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         'cache': 'no'
       else if (isLive)
         ...liveBuffer
-      else
+      else ...{
         ...buffer,
+        if (_isBufferedBySource) ...{
+          'cache-secs': _cacheSecs,
+          'demuxer-hysteresis-secs': '0',
+        },
+      },
       'video-rotate': ?rotate?.toString(),
       ..._videoOptions,
       // 不然 mpv 会把 [switchAudio] 选的是第几条音轨带到下一个视频
@@ -1064,31 +1105,56 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return 'edl://!no_chapters;${streams.join(';!new_stream;!no_chapters;')}';
   }
 
-  /// media_kit 的视频输出。它在 Android 上要等第一帧解码出来才设画布的大小，
-  /// 这时那一帧已经画进了旧大小的缓冲区，停着时就一直是错的，所以由 [_resizeSurface] 提前设好
+  /// media_kit 的视频输出
   static const _videoOutput = MethodChannel(
     'com.alexmercerind/media_kit_video',
   );
 
-  /// 把画布设成 [_surfaceSize]，之后新建的输出用它，正在运行的不受影响
-  Future<void>? _resizeSurface() => _surfaceSize == null
-      ? null
-      : _videoOutput.invokeMethod('VideoOutputManager.SetSurfaceTextureSize', {
-          'handle': '${_videoPlayerController!.handle}',
-          'width': '$width',
-          'height': '$height',
-        });
+  /// Android 上画布的大小，打开时就定好，播放中换成别的画质也不变，由播放器缩放。
+  ///
+  /// 为 null 时由 media_kit 在解码出第一帧后再设。那一帧已经画进了旧大小的缓冲区，
+  /// 停着时就一直是错的，所以知道画面的大小时不用它
+  (int, int)? _surface;
 
-  /// 本地视频只知道原片的大小，不一定是下载的画质的
-  String? get _surfaceSize =>
-      Platform.isAndroid && !isFileSource && width != null && height != null
-      ? '${width}x$height'
-      : null;
+  /// 放得下打开的画面 [size]。播放中可能换成更大的 [maxSize] 时按它，超出屏幕的没有用
+  static (int, int)? _surfaceFor((int, int)? size, (int, int)? maxSize) {
+    if (!Platform.isAndroid || size == null) return null;
+    final screen = MaxScreenSize.pixels;
+    if (maxSize == null || screen == null) return size;
+    final (width, height) = maxSize;
+    final scale = min(
+      1,
+      min(
+        max(screen.$1, screen.$2) / max(width, height),
+        min(screen.$1, screen.$2) / min(width, height),
+      ),
+    );
+    return width * scale > size.$1
+        ? ((width * scale).round(), (height * scale).round())
+        : size;
+  }
+
+  /// 把画布设成 [_surface]，之后新建的输出用它
+  Future<void>? _resizeSurface() => switch (_surface) {
+    null => null,
+    (final width, final height) => _videoOutput.invokeMethod(
+      'VideoOutputManager.SetSurfaceTextureSize',
+      {
+        'handle': '${_videoPlayerController!.handle}',
+        'width': '$width',
+        'height': '$height',
+      },
+    ),
+  };
 
   /// 打开 [videoTrack] 这路画面用的 mpv 选项
   Map<String, String> get _videoOptions => {
     'vid': videoTrack,
-    'android-surface-size': ?_surfaceSize,
+    if (_surface case (final width, final height)) ...{
+      'android-surface-size': '${width}x$height',
+      // 各个画质的宽高取整后，比例差一点。画满整个画布，显示时再按画面的比例缩放
+      'keepaspect': 'no',
+    },
   };
 
   /// 正在播第几路画面，给 mpv 的 vid 用
@@ -1104,8 +1170,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 已经换成的画面。打开后没有换过时为 null
   _VideoSwitch? _switchedVideo;
 
-  /// 现在的画面从哪里开始有
-  Duration get _videoStart => _switchedVideo?.start ?? .zero;
+  /// 接在同一个文件里换画面的位置，播放器已经读过、还没有播到的，从前往后。只有 Android 要用，
+  /// 见 [_checkMixedStarts]
+  final _mixedStarts = <Duration>[];
+
+  /// 就要播到 [_mixedStarts] 里的第一处
+  bool _isNearMixedStart = false;
 
   /// 打开时播的、现在选着的是第几路画面
   String? _openedTrack, _selectedTrack;
@@ -1120,6 +1190,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // 重新打开时从头读
     _switchedVideo?.onSwitch(.zero);
     _switchedVideo = null;
+    _mixedStarts.clear();
+    _isNearMixedStart = false;
     _openedTrack = _selectedTrack = videoTrack;
     _selecting = null;
     _syncTimer?.cancel();
@@ -1176,14 +1248,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _selectedTrack != _openedTrack &&
       _selectedTrack != 'no';
 
-  /// 播放中换成 [video]，它是 [NetworkSource.videos] 之一。换的时候画面留在最后一帧，不会黑屏。
+  /// 播放中换成 [video]，它是 [NetworkSource.videos] 之一。
   ///
-  /// 正播着时先用 [prepare] 提前取要用的部分，播到它返回的位置再换，声音不停，
-  /// 画面停到新的解码器解出第一帧；停着、停下来缓冲、跳转时马上换，边取边读。
-  /// 换之前调用 [onSwitch]，告诉它从哪里开始播，换好后调用 [onSwitched]。
+  /// 正播着时先用 [prepare] 提前取要用的部分，播到它返回的位置再换：能接在正在播的文件里的，
+  /// 播放器接着读就是它，画面、声音都不停；其余的由播放器换过去，声音不停，
+  /// 画面停在最后一帧，等新的解码器解出第一帧。停着、停下来缓冲、跳转时马上换，边取边读。
+  ///
+  /// 播放器换过去之前调用 [onSwitch]，告诉它从哪里开始播，换好后调用 [onSwitched]。
   /// 换成后返回 true，中途又换成别的时返回 false。还没有打开时返回 null
   ///
-  /// 播着时换成的，[onSwitch] 给出的位置之前没有内容。跳转到那之前时调用 [restart]，
+  /// [onSwitch] 给出的位置之前没有内容。跳转到那之前时调用 [restart]，
   /// 由它用另一个地址重新换成同样的画面，[willSeek] 为 true，[seekTo] 接着就换过去
   Future<bool>? switchVideo(
     String video, {
@@ -1204,36 +1278,63 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     this.height = height;
     _updateSource(videoSource: video);
     final pending = _videoSwitch = _VideoSwitch(
-      _resizeSurface(),
       prepare: prepare,
       onSwitch: onSwitch,
       onSwitched: onSwitched,
       restart: restart,
     );
-    if (willSeek) return pending.done.future;
+    if (willSeek) return pending.done;
     if (onlyPlayAudio.value || !_isAdvancing) {
-      _applyVideoSwitch(from: currentPosition);
+      _switchVideoAt(currentPosition!);
     } else {
       prepare(
         position: player.state.position,
         rate: player.state.rate,
-        taken: _taken,
         atOnce: false,
-      ).then((start) {
-        // 中途已经马上换了
-        if (_videoSwitch != pending || pending.start != null) return;
-        pending.start = start;
+      ).then((result) {
+        // 中途又换成别的、已经马上换了
+        if (result == null || _videoSwitch != pending) return;
+        pending
+          ..start = result.start
+          ..isMixed = result.isMixed;
+        if (result.isMixed) {
+          _switchedVideo = pending;
+          if (Platform.isAndroid) _mixedStarts.add(result.start);
+          _checkMixedStarts(player.state.position);
+        }
         _checkVideoSwitch(player.state.position);
       });
     }
-    return pending.done.future;
+    return pending.done;
   }
 
   /// 播到要换的位置时换
   void _checkVideoSwitch(Duration position) {
-    if (_videoSwitch?.start case final start? when position >= start) {
-      _applyVideoSwitch();
+    if (_videoSwitch case final pending? when pending.start != null) {
+      if (position < pending.start!) return;
+      pending.isMixed ? _finishVideoSwitch(true) : _applyVideoSwitch();
     }
+  }
+
+  /// 同一个文件里的画面变了大小时，有的 MediaCodec 解码器要先收回之前解出的所有画面，
+  /// 才接着解后面的，等了 3 秒还没收齐就报错，之后到下一段才又有画面。有两种情况收不齐：
+  ///
+  /// - 来不及显示而丢掉的一帧，播放器要到下一帧来了才还，解码器却不再给它下一帧。
+  ///   所以快播到时不丢帧，迟到的也显示出来
+  /// - 停着时没有人取解码器里的画面。所以在这里停下来时，马上换成新的解码器
+  void _checkMixedStarts(Duration position) {
+    _mixedStarts.removeWhere((start) => start <= position);
+    // 解码器里最多有十几帧
+    final isNear =
+        _mixedStarts.isNotEmpty &&
+        _mixedStarts.first - position <= const Duration(seconds: 1);
+    if (isNear == _isNearMixedStart) return;
+    _isNearMixedStart = isNear;
+    _videoPlayerController!.command([
+      'set',
+      'file-local-options/framedrop',
+      isNear ? 'no' : 'vo',
+    ]);
   }
 
   /// 正在往前播，没有停着、跳转或停下来缓冲
@@ -1242,41 +1343,35 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _videoPlayerController!.state.playing &&
       _properties!['core-idle'] == 'no';
 
-  /// 解码器、滤镜已经读到播放位置以后多久，读不到更后面的就会停下来。
-  /// 音量均衡的滤镜要看后面的声音，可能有几秒
-  Duration get _taken {
-    final end = double.tryParse(_properties!['demuxer-cache-time']);
-    final cached = double.tryParse(_properties!['demuxer-cache-duration']);
-    if (end == null || cached == null) return .zero;
-    final read = Duration(microseconds: ((end - cached) * 1e6).round());
-    final position = _videoPlayerController!.state.position;
-    return read > position ? read - position : .zero;
+  /// 不等播到要换的位置，马上换，播放器接着从 [position] 读。
+  /// 换成的画面接在之前的文件里时，改成从它自己的文件播，那里从头到尾都有它。
+  ///
+  /// [willSeek] 时调用方接着就跳转到 [position]。没有要换的时返回 false
+  bool _switchVideoAt(Duration position, {bool willSeek = false}) {
+    final pending = _videoSwitch ?? _switchedVideo;
+    if (pending == null || pending != _videoSwitch && !pending.isMixed) {
+      return false;
+    }
+    _videoSwitch = pending
+      ..start = .zero
+      ..isMixed = false;
+    if (!onlyPlayAudio.value) {
+      pending.prepare(
+        position: position,
+        rate: _videoPlayerController!.state.rate,
+        atOnce: true,
+      );
+    }
+    _applyVideoSwitch(willSeek: willSeek);
+    _mixedStarts.clear();
+    _checkMixedStarts(position);
+    return true;
   }
 
-  /// 换成 [videoTrack]，命令交给播放器后返回。不等播到那里就换时，[from] 是播放器接着从哪里读，
-  /// [willSeek] 时调用方接着就跳转到那里
-  Future<void> _applyVideoSwitch({
-    Duration? from,
-    bool willSeek = false,
-  }) async {
-    final pending = _videoSwitch;
-    if (pending == null) return;
-    if (from != null) {
-      pending.start = .zero;
-      if (!onlyPlayAudio.value) {
-        pending.prepare(
-          position: from,
-          rate: _videoPlayerController!.state.rate,
-          taken: _taken,
-          atOnce: true,
-        );
-      }
-    }
-    await pending.surface;
-    if (_videoSwitch != pending) return;
-    _videoSwitch = null;
-    _selectVideo(switched: pending, willSeek: willSeek);
-    pending.done.complete(true);
+  /// 换成 [videoTrack]
+  void _applyVideoSwitch({bool willSeek = false}) {
+    _selectVideo(switched: _videoSwitch, willSeek: willSeek);
+    _finishVideoSwitch(true);
   }
 
   /// 打开 [videoTrack] 这路画面，只听声音时关掉。[switched] 不为 null 时刚换成它
@@ -1314,15 +1409,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         !willSeek &&
         (!isAdvancing || !startsHere && (needsCleanup || !hasRead));
 
-    if (switched?.surface != null) {
-      // 改过画布的大小，关掉画面，换成后才会新建输出
+    if (switched != null && Platform.isAndroid) {
+      // 下面会让输出重画，解码器这时关掉的话要白等 100 ms，先连输出一起关掉
       select('no');
-      set('android-surface-size', _surfaceSize!);
     } else if (needsCleanup) {
       select(_openedTrack!);
     }
-    // 跳转后声音和画面一起重新开始，不会差。
-    // 它会让输出重画，Android 上解码器这时关掉的话要白等 100 ms，所以关掉画面后才调用
+    // 跳转后声音和画面一起重新开始，不会差
     _followAudio(
       track == 'no' ||
           willSeek ||
@@ -1344,7 +1437,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       );
     }
     if (switched != null) {
-      selecting = set('file-local-options/cache-secs', buffer['cache-secs']!);
+      selecting = set('file-local-options/cache-secs', _cacheSecs);
     }
     _selecting = selecting;
     selecting.whenComplete(() {
@@ -1358,15 +1451,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 改了 [onlyPlayAudio] 后调用。正要换成别的画面时直接换
   void updateVideoTrack() {
-    if (_videoSwitch == null) {
-      _selectVideo();
-    } else {
-      _applyVideoSwitch(from: currentPosition);
-    }
+    if (!_switchVideoAt(currentPosition!)) _selectVideo();
   }
 
   void _finishVideoSwitch(bool isSwitched) {
-    _videoSwitch?.done.complete(isSwitched);
+    _videoSwitch?.finish(isSwitched);
     _videoSwitch = null;
   }
 
@@ -1501,10 +1590,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         isBuffering.value = false;
         _updatePlaybackState();
       }
-    } else if (_videoSwitch case final pending?
-        when pending.start != .zero &&
-            _properties!['paused-for-cache'] == 'yes') {
-      _applyVideoSwitch(from: currentPosition);
+    } else if (_videoSwitch?.isMixed == false &&
+        _properties!['paused-for-cache'] == 'yes') {
+      _switchVideoAt(currentPosition!);
     }
   }
 
@@ -1514,8 +1602,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _properties = PlayerProperties(player, _onPropertiesChanged)
       ..observe('core-idle')
       ..observe('seeking')
-      ..observe('paused-for-cache')
-      ..observe('demuxer-cache-duration');
+      ..observe('paused-for-cache');
     final stream = player.stream;
     _subscriptions = [
       /// playing
@@ -1538,6 +1625,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           // 停着时不会接着播，之后也不一定再通知，以播放器报告的为准
           isBuffering.value = player.state.buffering;
           _followAudio(true);
+          if (_isNearMixedStart) _switchVideoAt(currentPosition!);
           _startWakeLockTimer();
           _disableAutoEnterPip();
           _updateIOSPip();
@@ -1582,6 +1670,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           makeHeartBeat(posInSeconds);
         }
 
+        _checkMixedStarts(position);
         _checkVideoSwitch(position);
 
         for (final element in _positionListeners) {
@@ -1593,7 +1682,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         _updateIOSPip();
       }),
       stream.buffer.listen((Duration buffer) {
-        buffered.value = buffer.inSeconds;
+        if (!_isBufferedBySource) buffered.value = buffer.inSeconds;
       }),
       stream.buffering.listen((bool buffering) {
         // 停下来缓冲时跳转、换画质，数据还没到也会通知不再缓冲，
@@ -1682,6 +1771,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _properties = null;
   }
 
+  /// 跳转到 [position] 之前，要换画面的先换好。只能重新打开时返回 false
+  bool _switchForSeek(Duration position) {
+    if (_videoSwitch?.isMixed != false) {
+      final switched = _switchedVideo;
+      if (switched == null || position >= switched.start!) return true;
+      // 那里还是之前的画面，或者没有内容
+      if (!switched.isMixed && switched.restart() == null) return false;
+    }
+    // 跳转后反正要重新读，直接读要换成的
+    return _switchVideoAt(position, willSeek: true);
+  }
+
   /// 跳转至指定位置
   Future<void> seekTo(Duration position) async {
     if (_playerCount == 0) return;
@@ -1691,15 +1792,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     danmakuController?.clear();
     try {
       final player = _videoPlayerController;
-      if (_videoSwitch == null &&
-          position < _videoStart &&
-          _switchedVideo!.restart() == null) {
-        await _reopen(player!, position, play: player.state.playing);
-      } else {
-        // 跳转后反正要重新读，直接读要换成的
-        await _applyVideoSwitch(from: position, willSeek: true);
+      if (_switchForSeek(position)) {
         _followAudio(true);
         await player?.seek(position);
+      } else {
+        await _reopen(player!, position, play: player.state.playing);
       }
       _updateIOSPip(position);
     } catch (e) {

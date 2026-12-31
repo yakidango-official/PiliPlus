@@ -893,6 +893,44 @@ extension type AndroidHelper._(jni$_.JObject _$this) implements jni$_.JObject {
     final _$$classRef = _class.reference;
     return _fnval(_$$classRef.pointer, _id_fnval.pointer).integer;
   }
+
+  static final _id_canResizeHevc = _class.staticMethodId(
+    r'canResizeHevc',
+    r'(II)Z',
+  );
+
+  static final _canResizeHevc =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JniResult Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+                jni$_.VarArgs<(jni$_.Int32, jni$_.Int32)>,
+              )
+            >
+          >('globalEnv_CallStaticBooleanMethod')
+          .asFunction<
+            jni$_.JniResult Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+              core$_.int,
+              core$_.int,
+            )
+          >();
+
+  /// from: `static public boolean canResizeHevc(int width, int height)`
+  static core$_.bool canResizeHevc(
+    core$_.int width,
+    core$_.int height,
+  ) {
+    final _$$classRef = _class.reference;
+    return _canResizeHevc(
+      _$$classRef.pointer,
+      _id_canResizeHevc.pointer,
+      width,
+      height,
+    ).boolean;
+  }
 }
 
 final class $AndroidHelper$Type$ extends jni$_.JType<AndroidHelper> {

@@ -122,10 +122,19 @@ void main() {
 
   tearDown(() => Future.wait([a.stop(), b.stop(), c.stop()]));
 
-  CdnSession open(List<CdnTrack> tracks, {CdnRenew? onRenew}) {
+  CdnSession open(
+    List<CdnTrack> tracks, {
+    CdnRenew? onRenew,
+    CdnAhead? ahead,
+    (int, int)? size,
+    void Function(int seconds)? onBuffered,
+  }) {
     final session = CdnSource.open(
       tracks,
       onRenew: onRenew ?? Future.value,
+      ahead: ahead,
+      size: size,
+      onBuffered: onBuffered,
     )!;
     addTearDown(session.close);
     return session;
@@ -193,7 +202,7 @@ void main() {
     final stream = _Stream.open(url)!;
     expect(await stream.read(300000), data.sublist(0, 300000));
     // seek 后也一样
-    stream.seek(100);
+    stream.seek(2000000);
     bool isReturned = false;
     final reading = stream.read(100).whenComplete(() => isReturned = true);
     await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -263,12 +272,12 @@ void main() {
       ..cancel();
   });
 
-  test('读完一段才取下一段', () async {
+  test('读完一段，还要后面的才取下一段', () async {
     final stream = _Stream.open(openUrl(a))!;
-    await stream.read(1000);
+    await stream.read(firstEnd);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(a.requests, [(0, firstEnd)]);
-    await stream.read(firstEnd - 1000);
+    await stream.read(1000);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(a.requests, [(0, firstEnd), (firstEnd, secondEnd)]);
     // 关闭后不再取
@@ -312,7 +321,7 @@ void main() {
       _track([a.url], file: 'v', bitrate: bitrate),
       _track([b.url], file: 'a', isAudio: true),
     ]);
-    session.prepare(session.urls);
+    session.prepare(session.urls, Duration.zero);
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(a.requests, [(0, firstEnd)]);
     expect(b.requests, hasLength(1));
@@ -336,56 +345,125 @@ void main() {
     expect(session.fileOf(null), isNull);
   });
 
-  test('播放中换画质：先取好，换过去时不用等，之前的不再读', () async {
-    final video = dashFile(segments: 20, segmentSize: 100000);
-    b = await FakeCdn.start(video.data);
-    final session = open([
-      _track([a.url], file: 'v1', bitrate: bitrate),
-    ]);
-    final [url] = session.urls;
-    final stream = _Stream.open(url)!;
-    await stream.read(1000);
-    // 播放器正等着取不到的数据
-    a.hangAfter = 0;
-    stream.seek(3000000);
-    bool isWaiting = true;
-    final reading = stream.read(1)..whenComplete(() => isWaiting = false);
+  group('播放中换画质：', () {
+    const size = 100000;
+    final old = dashFile(segments: 20, segmentSize: size, seed: 1);
+    final next = dashFile(segments: 20, segmentSize: size, seed: 2);
 
-    // 之后才登记的地址，可以先放进播放列表
-    final newUrl = session.urlOf(1);
-    expect(session.add(_track([b.url], file: 'v2')), newUrl);
-    expect(session.urls.map(session.fileOf), ['v1', 'v2']);
-    final start = await session.prepareSwitch(
-      newUrl,
-      position: const Duration(milliseconds: 500),
-      rate: 1,
-      taken: Duration.zero,
-      atOnce: false,
-    );
-    expect(start, const Duration(seconds: 5));
-    while (b.requests.length < 2) {
-      await Future<void>.delayed(const Duration(milliseconds: 5));
+    /// 读第 [segment] 段，应该是 [file] 的。[first] 是给播放器的从第几段开始
+    Future<void> expectSegment(
+      _Stream stream,
+      ({Uint8List data, int start}) file,
+      int segment, {
+      int first = 0,
+    }) async {
+      final head = file.start - first * 12;
+      final offset = head + (segment - first) * SegmentIndex.slot;
+      expect(stream.seek(offset), offset);
+      final bytes = await stream.read(1 << 30);
+      final from = file.start + segment * size;
+      final original = file.data.sublist(from, from + size);
+      expect(
+        bytes.sublist(SegmentIndex.dataOf(bytes)!),
+        original.sublist(SegmentIndex.dataOf(original)!),
+      );
+      expect(stream.size, head + (20 - first) * SegmentIndex.slot);
     }
-    b.requests.clear();
-    session.onSwitch(newUrl, start: start!);
 
-    // 文件从那一段开始
-    final newStream = _Stream.open(newUrl)!;
-    final head = SegmentIndex.parse(video.data)!.headFrom(1);
-    final from = video.start + 100000;
-    expect(await newStream.read(100), head.sublist(0, 100));
-    expect(newStream.size, head.length + video.data.length - from);
-    expect(newStream.seek(head.length + 10), head.length + 10);
-    expect(
-      await newStream.read(50000),
-      video.data.sublist(from + 10, from + 50010),
-    );
-    expect(b.requests, isEmpty);
-    expect(isWaiting, isTrue);
-    session.onSwitched(newUrl);
-    expect(await reading, isEmpty);
-    stream.close();
-    newStream.close();
+    /// 之后才登记的地址，可以先放进播放列表
+    String add(CdnSession session, FakeCdn host) {
+      final url = session.urlOf(session.urls.length);
+      expect(session.add(_track([host.url], file: 'v2')), url);
+      expect(session.fileOf(url), 'v2');
+      return url;
+    }
+
+    test('接在正在读的文件里，播放器不用换', () async {
+      final a = await FakeCdn.start(old.data);
+      addTearDown(a.stop);
+      final b = await FakeCdn.start(next.data);
+      addTearDown(b.stop);
+      final buffered = <int>[];
+      final session = open(
+        [
+          _track([a.url], file: 'v1'),
+        ],
+        ahead: (time: const Duration(seconds: 30), bytes: 1 << 30),
+        size: (1920, 1080),
+        onBuffered: buffered.add,
+      );
+      final stream = _Stream.open(session.urls.single)!;
+      expect(
+        await stream.read(old.start),
+        SegmentIndex.parse(old.data)!.headFrom(0, size: (1920, 1080)),
+      );
+      await expectSegment(stream, old, 0);
+
+      CdnSwitch? result;
+      final switching = session
+          .prepareSwitch(
+            add(session, b),
+            position: const Duration(seconds: 2),
+            rate: 1,
+            atOnce: false,
+          )
+          .then((e) => result = e);
+      while (b.requests.length < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(result, isNull);
+      await expectSegment(stream, next, 1);
+      await switching;
+      expect(result, (start: const Duration(seconds: 5), isMixed: true));
+      await expectSegment(stream, next, 2);
+      await expectSegment(stream, next, 19);
+      stream.close();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(buffered, containsAllInOrder([greaterThan(30), 100]));
+    });
+
+    test('由播放器换过去：先取好，换过去时不用等，之前的不再读', () async {
+      final b = await FakeCdn.start(next.data);
+      addTearDown(b.stop);
+      final session = open([
+        _track([a.url], file: 'v1', bitrate: bitrate),
+      ]);
+      final stream = _Stream.open(session.urls.single)!;
+      await stream.read(1000);
+      // 播放器正等着取不到的数据
+      a.hangAfter = 0;
+      stream.seek(3000000);
+      bool isWaiting = true;
+      final reading = stream.read(1)..whenComplete(() => isWaiting = false);
+
+      final url = add(session, b);
+      final result = await session.prepareSwitch(
+        url,
+        position: const Duration(milliseconds: 500),
+        rate: 1,
+        atOnce: false,
+      );
+      const start = Duration(seconds: 5);
+      expect(result, (start: start, isMixed: false));
+      while (b.requests.length < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      b.requests.clear();
+      session.onSwitch(url, start: start);
+
+      // 文件从那一段开始
+      final switched = _Stream.open(url)!;
+      final head = SegmentIndex.parse(next.data)!.headFrom(1);
+      expect(await switched.read(100), head.sublist(0, 100));
+      await expectSegment(switched, next, 1, first: 1);
+      await expectSegment(switched, next, 2, first: 1);
+      expect(b.requests, isEmpty);
+      expect(isWaiting, isTrue);
+      session.onSwitched(url);
+      expect(await reading, isEmpty);
+      stream.close();
+      switched.close();
+    });
   });
 
   test('显示地址时去掉列表里没在播的画面', () {

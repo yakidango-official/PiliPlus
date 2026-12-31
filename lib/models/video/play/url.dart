@@ -64,6 +64,33 @@ class PlayUrlModel {
   /// 是否来自 [fromCard]，它的地址要用 App 的请求头
   bool isCard = false;
 
+  /// [video] 的画面有多大，未知为 null。[fromCard] 的只知道原片多大，转码后不超过 1080P、4K
+  (int, int)? sizeOf(VideoItem video) {
+    final VideoItem(:width, :height) = video;
+    if (width == null || height == null) return null;
+    if (!isCard) return (width, height);
+    final (long, short) = video.id < VideoQuality.super4K.code
+        ? (1920, 1080)
+        : (3840, 2160);
+    final scale = min(
+      1,
+      min(long / max(width, height), short / min(width, height)),
+    );
+    return ((width * scale).round(), (height * scale).round());
+  }
+
+  /// 能播放的里面最大的画面，不超过 4K。播放中可能换成它
+  (int, int)? get maxSize => _maxSize ?? _findMaxSize();
+  (int, int)? _maxSize;
+
+  (int, int)? _findMaxSize() => dash!.video!
+      .where((e) => VideoSupport.canPlay(e.id, e.codecid))
+      .map(sizeOf)
+      .nonNulls
+      .where((e) => max(e.$1, e.$2) <= 3840 && min(e.$1, e.$2) <= 2160)
+      .sortedBy((e) => e.$1 * e.$2)
+      .lastOrNull;
+
   /// 列表随带的播放地址（卡片链接里的 player_preload）。列出了视频的所有画质，但只带一两种的地址：
   /// 登录后是能看的最高的，和建议先用来开播的 [quality]；没登录时是 480P，有时还有 720P。
   /// 不是 [cid] 的、过期的都不用
@@ -133,6 +160,7 @@ class PlayUrlModel {
     )) {
       return null;
     }
+    _maxSize = _findMaxSize();
     videos.removeWhere((e) => e.id > best!);
     return this;
   }

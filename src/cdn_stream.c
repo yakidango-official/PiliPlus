@@ -2,7 +2,7 @@
 //
 // mpv calls it on its own threads and expects them to block until there is data. Dart alone
 // cannot do that, hence this file. It only waits and passes data on: it tells Dart when mpv
-// opens, seeks, has read everything or closes, Dart decides what to fetch from where and
+// opens, seeks, waits for more data or closes, Dart decides what to fetch from where and
 // hands the data over with cdn_stream_write. See lib/services/cdn_source/cdn_stream.dart.
 //
 // Keep this file ASCII: MSVC reads it in the code page of the system.
@@ -61,7 +61,7 @@ typedef struct Dart_CObject {
 typedef bool (*Dart_PostCObject)(int64_t port, Dart_CObject *message);
 
 // Messages to Dart: [event, stream id, number of seeks, position or address]
-enum { EVENT_OPEN, EVENT_SEEK, EVENT_EMPTY, EVENT_CLOSE };
+enum { EVENT_OPEN, EVENT_SEEK, EVENT_WAITING, EVENT_CLOSE };
 
 typedef struct chunk {
   struct chunk *next;
@@ -82,7 +82,8 @@ typedef struct stream {
   chunk *tail;
   bool ended;       // no more data after this
   bool cancelled;
-  bool wait_empty;  // send EVENT_EMPTY once everything has been read
+  bool waiting;     // mpv has read everything and waits for more
+  bool notify;      // send EVENT_WAITING once it does
 } stream;
 
 // The open streams. mpv gets an id instead of a pointer: it may still call on_cancel after
@@ -120,10 +121,20 @@ static void clear(stream *s) {
 
 static int64_t on_read(void *cookie, char *buf, uint64_t nbytes) {
   int64_t length = 0;
-  bool emptied = false;
   lock();
   stream *s = find((intptr_t)cookie);
-  while (!s->head && !s->ended && !s->cancelled) wait_change();
+  while (!s->head && !s->ended && !s->cancelled) {
+    s->waiting = true;
+    if (s->notify) {
+      s->notify = false;
+      unlock();
+      post(s, EVENT_WAITING, 0, NULL);
+      lock();
+    } else {
+      wait_change();
+    }
+  }
+  s->waiting = false;
   chunk *c = s->head;
   if (c && !s->cancelled) {
     length = c->length - c->offset;
@@ -134,14 +145,9 @@ static int64_t on_read(void *cookie, char *buf, uint64_t nbytes) {
     if (c->offset == c->length) {
       s->head = c->next;
       free(c);
-      if (!s->head) {
-        emptied = s->wait_empty;
-        s->wait_empty = false;
-      }
     }
   }
   unlock();
-  if (emptied) post(s, EVENT_EMPTY, 0, NULL);
   return length;
 }
 
@@ -154,7 +160,7 @@ static int64_t on_seek(void *cookie, int64_t offset) {
     s->position = offset;
     s->seeks++;
     s->ended = false;
-    s->wait_empty = false;
+    s->notify = false;
   }
   unlock();
   if (moved) post(s, EVENT_SEEK, offset, NULL);
@@ -259,12 +265,16 @@ EXPORT void cdn_stream_end(int64_t id, int64_t seeks) {
   unlock();
 }
 
-// Whether mpv has not read everything yet. If so, EVENT_EMPTY follows once it has
-EXPORT bool cdn_stream_wait_empty(int64_t id, int64_t seeks) {
+// Whether mpv waits for more data. If not, EVENT_WAITING follows once it does, unless it seeks
+// or closes the stream before
+EXPORT bool cdn_stream_is_waiting(int64_t id, int64_t seeks) {
   lock();
   stream *s = find(id);
-  bool waiting = s && s->seeks == seeks && s->head;
-  if (waiting) s->wait_empty = true;
+  bool waiting = false;
+  if (s && s->seeks == seeks) {
+    waiting = s->waiting && !s->head;
+    s->notify = !waiting;
+  }
   unlock();
   return waiting;
 }

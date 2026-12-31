@@ -225,18 +225,18 @@ public final class AndroidHelper {
         }
     }
 
+    /** 屏幕的宽高，单位是像素 */
     public static int[] maxScreenSize() {
         Context context = getContext();
         WindowManager wm = context.getSystemService(WindowManager.class);
         try {
-            float density = context.getResources().getDisplayMetrics().density;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Rect maxBounds = wm.getMaximumWindowMetrics().getBounds();
-                return new int[]{Math.round(maxBounds.width() / density), Math.round(maxBounds.height() / density)};
+                return new int[]{maxBounds.width(), maxBounds.height()};
             } else {
                 Point realSize = new Point();
                 wm.getDefaultDisplay().getRealSize(realSize);
-                return new int[]{Math.round(realSize.x / density), Math.round(realSize.y / density)};
+                return new int[]{realSize.x, realSize.y};
             }
         } catch (Exception ignored) {
             return null;
@@ -393,6 +393,21 @@ public final class AndroidHelper {
             }
         }
         return fnval;
+    }
+
+    // 解码 HEVC 的中途能不能改变画面的大小，最大到 width x height。没有硬件解码器时是软件解码，可以
+    public static boolean canResizeHevc(int width, int height) {
+        for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (codec.isEncoder() || isSoftware(codec)) continue;
+            for (String type : codec.getSupportedTypes()) {
+                if (type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
+                    MediaCodecInfo.CodecCapabilities capabilities = codec.getCapabilitiesForType(type);
+                    return capabilities.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                            && capabilities.getVideoCapabilities().isSizeSupported(width, height);
+                }
+            }
+        }
+        return true;
     }
 
     // Android 10 以下只能看名字。c2.android 是系统自带的，其余的同 FFmpeg 的 mediacodec_wrapper.c，

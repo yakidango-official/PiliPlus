@@ -123,6 +123,29 @@ void main() {
     );
   });
 
+  test('只知道原片多大，转码后不超过 1080P、4K', () {
+    (int, int)? sizeOf(int quality, int width, int height, {bool? isCard}) =>
+        (PlayUrlModel()..isCard = isCard ?? true).sizeOf(
+          VideoItem(
+            id: quality,
+            quality: VideoQuality.fromCode(quality),
+            width: width,
+            height: height,
+          ),
+        );
+    expect(sizeOf(32, 1280, 720), (1280, 720));
+    expect(sizeOf(80, 1920, 1080), (1920, 1080));
+    expect(sizeOf(80, 3840, 2160), (1920, 1080));
+    expect(sizeOf(120, 3840, 2160), (3840, 2160));
+    expect(sizeOf(120, 7680, 4320), (3840, 2160));
+    // 竖屏的，和比 16:9 更宽、更方的
+    expect(sizeOf(80, 2160, 3840), (1080, 1920));
+    expect(sizeOf(80, 3840, 1600), (1920, 800));
+    expect(sizeOf(80, 1440, 1440), (1080, 1080));
+    // playurl 给出的就是各个画质的
+    expect(sizeOf(80, 3840, 2160, isCard: false), (3840, 2160));
+  });
+
   // 登录后都这样：能看的最高的，和建议先用来开播的
   test('带了两种画质时按设置的选', () {
     final data = PlayUrlModel.fromCard(

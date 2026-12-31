@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/storage.dart';
@@ -185,6 +186,56 @@ void main() {
     expect(select(dolby), (126, hevc));
     expect(Pref.preferCodecs.first, VideoDecodeFormatType.AVC);
     expect(VideoSupport.fnval, 4048);
+  });
+
+  test('播放中最大会换成多大的画面：能播放的里面，不超过 4K 的', () {
+    (int, int)? maxSize(Map<int, (int, int)?> sizes) => PlayUrlModel(
+      dash: Dash(
+        video: [
+          for (final MapEntry(key: id, value: size) in sizes.entries)
+            VideoItem(
+              id: id,
+              quality: VideoQuality.fromCode(id),
+              codecid: hevc,
+              width: size?.$1,
+              height: size?.$2,
+            ),
+        ],
+      ),
+    ).maxSize;
+    const sizes = {
+      127: (7680, 4320),
+      125: (3840, 2160),
+      120: (3840, 2160),
+      80: (1920, 1080),
+      32: (852, 480),
+    };
+    expect(maxSize(sizes), (3840, 2160));
+    VideoSupport.device = hevc1080;
+    expect(maxSize(sizes), (1920, 1080));
+    expect(maxSize(const {80: (1080, 1920), 32: (480, 852)}), (1080, 1920));
+    expect(maxSize(const {80: null}), isNull);
+  });
+
+  test('列表随带的地址里去掉了更高的画质时，仍按去掉之前的', () {
+    final data = PlayUrlModel(
+      supportFormats: [
+        for (final e in [80, 32]) FormatItem(quality: e),
+      ],
+      dash: Dash(
+        video: [
+          for (final (id, width, height) in [(80, 1920, 1080), (32, 852, 480)])
+            VideoItem(
+              id: id,
+              quality: VideoQuality.fromCode(id),
+              width: width,
+              height: height,
+            ),
+        ],
+      ),
+    ).limitQuality(80, isLogin: false, isVip: false)!;
+    expect(data.dash!.video!.map((e) => e.id), [32]);
+    expect(data.maxSize, (1920, 1080));
   });
 
   test('列表随带的地址按设备能播放的要', () {

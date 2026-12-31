@@ -59,6 +59,13 @@ abstract final class VideoSupport {
 
   static bool get hasHevcDecoder => (_current ?? 0) & _hevc != 0;
 
+  /// 解码 HEVC 的中途能不能改变画面的大小，最大到 [width]x[height]。
+  /// 软件解码、其他平台的都可以
+  static bool canResizeHevc(int width, int height) =>
+      !Platform.isAndroid ||
+      !Pref.enableHA ||
+      AndroidHelper.canResizeHevc(width, height);
+
   /// 能不能播放画质为 [quality]、编码为 [codecid] 的流
   static bool canPlay(int quality, [int? codecid]) {
     final fnval = _current;

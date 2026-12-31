@@ -67,6 +67,7 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show Options;
@@ -759,24 +760,16 @@ class VideoDetailController extends GetxController
   Future<bool>? _switchVideo({bool willSeek = false}) {
     final session = _cdnSession;
     if (session == null) return null;
-    final audio = audioUrl?.isNotEmpty == true ? audioUrl : null;
     final url = _addTrack(firstVideo);
     final switched = plPlayerController.switchVideo(
       url,
       width: firstVideo.width!,
       height: firstVideo.height!,
-      prepare:
-          ({
-            required position,
-            required rate,
-            required taken,
-            required atOnce,
-          }) => session.prepareSwitch(
+      prepare: ({required position, required rate, required atOnce}) =>
+          session.prepareSwitch(
             url,
-            audio: audio,
             position: position,
             rate: rate,
-            taken: taken,
             atOnce: atOnce,
           ),
       onSwitch: (start) => session.onSwitch(url, start: start),
@@ -794,20 +787,42 @@ class VideoDetailController extends GetxController
   }
 
   /// 返回交给播放器的地址，与 [tracks] 一一对应。[CdnSource] 没能启动时直连
-  List<String> _openTracks(List<CdnTrack> tracks, CdnRenew onRenew) {
+  List<String> _openTracks(
+    List<CdnTrack> tracks,
+    CdnRenew onRenew, {
+    CdnAhead? ahead,
+    (int, int)? size,
+  }) {
     _closeTracks();
     // 等待 playurl 期间可能已经退出
     if (!isClosed) {
-      _cdnSession = CdnSource.open(tracks, onRenew: onRenew);
+      _cdnSession = CdnSource.open(
+        tracks,
+        onRenew: onRenew,
+        ahead: ahead,
+        size: size,
+        onBuffered: (seconds) {
+          if (_isUsingPlayer) plPlayerController.buffered.value = seconds;
+        },
+      );
     }
     return _cdnSession?.urls ?? [for (final track in tracks) track.urls.first];
   }
 
-  /// 只听声音时不打开视频流，没有排队的
-  void _prepareTracks() {
+  /// 缓冲多少，按 [seconds] 秒内容算，默认是设置的时长。画面、声音分开算，够了一个就停
+  CdnAhead _aheadOf([double? seconds]) => (
+    time:
+        const Duration(seconds: 1) *
+        (seconds ?? Pref.bufferSec * plPlayerController.playbackSpeed),
+    bytes: (Pref.bufferSize * 0x100000).toInt(),
+  );
+
+  /// 从 [position] 开始播。只听声音时不打开视频流，没有排队的
+  void _prepareTracks(Duration position) {
     if (plPlayerController.onlyPlayAudio.value) return;
     _cdnSession?.prepare(
       [?videoUrl, ?audioUrl].where(_cdnSession!.urls.contains),
+      position,
     );
   }
 
@@ -857,9 +872,14 @@ class VideoDetailController extends GetxController
 
   void _openDash(VideoItem video, AudioItem? audio) {
     final items = _items = [video, ?audio];
+    final size = data.maxSize;
     final urls = _openTracks(
       [for (final item in items) _trackOf(item, isCard: data.isCard)],
       () => _renewDash(items),
+      ahead: _aheadOf(),
+      size: size != null && VideoSupport.canResizeHevc(size.$1, size.$2)
+          ? size
+          : null,
     );
     videoUrl = urls.first;
     audioUrl = audio == null ? '' : urls.last;
@@ -912,7 +932,7 @@ class VideoDetailController extends GetxController
     audioUrl = '';
   }
 
-  /// 列表随带的播放地址。接口建议先播低画质再换成最高的，但 mpv 换画质时画面会停，
+  /// 列表随带的播放地址。接口建议先播低画质再换成最高的，但有的编码换画质时画面会停，
   /// 所以直接播最高的，没带时不用
   PlayUrlModel? _takeCard() {
     final String? uri = args.remove('uri');
@@ -950,7 +970,7 @@ class VideoDetailController extends GetxController
     );
     final audio = _selectDash();
     _openDash(firstVideo, audio);
-    _prepareTracks();
+    _prepareTracks(defaultST!);
   }
 
   /// playurl 返回后补上其余的信息，不中断播放。有更高的画质、音质时换成它们
@@ -1002,17 +1022,10 @@ class VideoDetailController extends GetxController
         _trackOf(video),
       if (audio != null) _trackOf(audio),
     ];
-    // 播放器打开后自己也只缓冲这么多
-    final bufferSeconds = min(
-      Pref.bufferSec,
-      Pref.bufferSize * 0x100000 * 8 / tracks.map((e) => e.bitrate).sum,
-    );
     _cancelPreload = CdnSource.preload(
       tracks,
       // 有播放进度时会跳过去，只要第一段
-      length: data.lastPlayTime > 0
-          ? Duration.zero
-          : Duration(seconds: min(60, bufferSeconds.toInt())),
+      ahead: data.lastPlayTime > 0 ? null : _aheadOf(min(60, Pref.bufferSec)),
       whenIdle: true,
     );
   }
@@ -1054,16 +1067,15 @@ class VideoDetailController extends GetxController
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
     if (!isQuerying) plPlayerController.onOpening();
-    _prepareTracks();
+    _prepareTracks(seek ?? .zero);
+    final videos = _videoUrls?.contains(videoUrl) == true ? _videoUrls : null;
     await plPlayerController.setDataSource(
       isFileSource
           ? FileSource.fromEntry(entry)
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
-              videos: _videoUrls?.contains(videoUrl) == true
-                  ? _videoUrls
-                  : null,
+              videos: videos,
             ),
       seekTo: seek,
       duration: data.timeLength == null
@@ -1084,6 +1096,8 @@ class VideoDetailController extends GetxController
       },
       width: firstVideo.width,
       height: firstVideo.height,
+      videoSize: videos == null ? null : data.sizeOf(firstVideo),
+      maxVideoSize: videos == null ? null : data.maxSize,
       // 接口给的是普通音轨的响度，不适用于杜比音轨
       volume: currentAudioQa?.isDolby == true ? null : volume,
       autoFullScreenFlag: autoFullScreenFlag,

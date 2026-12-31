@@ -14,7 +14,8 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:media_kit/src/player/native/core/native_library.dart';
 
-export 'package:PiliPlus/services/cdn_source/cdn_fetcher.dart' show CdnTrack;
+export 'package:PiliPlus/services/cdn_source/cdn_fetcher.dart'
+    show CdnAhead, CdnSwitch, CdnTrack;
 
 typedef _AddProtocol<T> = T Function(
   Pointer mpv,
@@ -33,7 +34,7 @@ abstract final class CdnSource {
   static final _sessions = <int, CdnSession>{};
 
   /// 等待结果的 [CdnSession.prepareSwitch]
-  static final _switches = <int, Completer<Duration?>>{};
+  static final _switches = <int, Completer<CdnSwitch?>>{};
   static int _lastId = 0;
   static Future<void>? _starting;
   static SendPort? _isolate;
@@ -67,8 +68,10 @@ abstract final class CdnSource {
           _renew(id);
         case (final int id, final int index, final String url):
           _sessions[id]?._sources[index] = url;
-        case (final int request, final Duration? start):
-          _switches.remove(request)!.complete(start);
+        case (final int id, final int seconds):
+          _sessions[id]?._onBuffered?.call(seconds);
+        case (final int request, final CdnSwitch? result):
+          _switches.remove(request)!.complete(result);
         case final SendPort isolate:
           started.complete(isolate);
       }
@@ -79,29 +82,40 @@ abstract final class CdnSource {
     );
   }
 
-  /// 登记一次 playurl 请求得到的各路流。没能启动时返回 null
+  /// 登记一次 playurl 请求得到的各路流，见 [CdnFetcher.open]。没能启动时返回 null。
+  ///
+  /// [onBuffered] 的参数是取到了第几秒，给出 [ahead] 时才会调用
   static CdnSession? open(
     List<CdnTrack> tracks, {
     required CdnRenew onRenew,
+    CdnAhead? ahead,
+    (int, int)? size,
+    void Function(int seconds)? onBuffered,
   }) {
     final isolate = _isolate;
     if (isolate == null) return null;
     final id = ++_lastId;
-    isolate.send(_Open(id, tracks));
-    return _sessions[id] = CdnSession._(isolate, id, tracks, onRenew);
+    isolate.send(_Open(id, tracks, ahead, size));
+    return _sessions[id] = CdnSession._(
+      isolate,
+      id,
+      tracks,
+      onRenew,
+      onBuffered,
+    );
   }
 
   /// 提前取各路流的开头，之后 [open] 同一个文件时接着用，见 [CdnFetcher.preload]。
   /// 返回的函数用于放弃
   static void Function()? preload(
     List<CdnTrack> tracks, {
-    Duration length = Duration.zero,
+    CdnAhead? ahead,
     bool whenIdle = false,
   }) {
     final isolate = _isolate;
     if (isolate == null) return null;
     final id = ++_lastId;
-    isolate.send(_Preload(id, tracks, length, whenIdle));
+    isolate.send(_Preload(id, tracks, ahead, whenIdle));
     return () => isolate.send(_Close(id));
   }
 
@@ -168,6 +182,7 @@ abstract final class CdnSource {
         return (renewing[id] = Completer()).future;
       },
       onSource: (id, index, url) => sendPort.send((id, index, url)),
+      onBuffered: (id, seconds) => sendPort.send((id, seconds)),
     );
     final streams = CdnStreams(fetcher);
     final receivePort = ReceivePort()
@@ -177,13 +192,18 @@ abstract final class CdnSource {
             fetcher.preload(
               id,
               tracks,
-              length: message.length,
+              ahead: message.ahead,
               whenIdle: message.whenIdle,
             );
           case _Open(:final id, :final tracks):
-            fetcher.open(id, tracks);
+            fetcher.open(
+              id,
+              tracks,
+              ahead: message.ahead,
+              size: message.size,
+            );
           case _Prepare(:final id, :final indexes):
-            fetcher.prepare(id, indexes);
+            fetcher.prepare(id, indexes, message.position);
           case _Add(:final id, :final track):
             fetcher.add(id, track);
           case _PrepareSwitch(:final id, :final request):
@@ -191,13 +211,11 @@ abstract final class CdnSource {
                 .prepareSwitch(
                   id,
                   message.index,
-                  audio: message.audio,
                   position: message.position,
                   rate: message.rate,
-                  taken: message.taken,
                   atOnce: message.atOnce,
                 )
-                .then((start) => sendPort.send((request, start)));
+                .then((result) => sendPort.send((request, result)));
           case _Switch(:final id, :final index, :final start):
             fetcher.onSwitch(id, index, start: start);
           case _Switched(:final id, :final index):
@@ -218,13 +236,19 @@ abstract final class CdnSource {
 
 /// 一组登记过的流
 class CdnSession {
-  CdnSession._(this._isolate, this._id, List<CdnTrack> tracks, this._onRenew)
-    : _files = [for (final track in tracks) track.file],
+  CdnSession._(
+    this._isolate,
+    this._id,
+    List<CdnTrack> tracks,
+    this._onRenew,
+    this._onBuffered,
+  ) : _files = [for (final track in tracks) track.file],
       _sources = [for (final track in tracks) track.urls.firstOrNull ?? ''];
 
   final SendPort _isolate;
   final int _id;
   final CdnRenew _onRenew;
+  final void Function(int seconds)? _onBuffered;
 
   final List<String?> _files;
 
@@ -251,18 +275,16 @@ class CdnSession {
     return urlOf(_files.length - 1);
   }
 
-  /// 播放器马上要打开 [urls]，见 [CdnFetcher.prepare]
-  void prepare(Iterable<String> urls) =>
-      _isolate.send(_Prepare(_id, urls.map(_indexOf).toList()));
+  /// 播放器马上要打开 [urls]，从 [position] 开始播，见 [CdnFetcher.prepare]
+  void prepare(Iterable<String> urls, Duration position) =>
+      _isolate.send(_Prepare(_id, urls.map(_indexOf).toList(), position));
 
-  /// 播放中要换成视频 [url]，提前取要用的部分，返回播到哪里换，
+  /// 播放中要换成画面 [url]，提前取要用的部分，返回播到哪里换，
   /// 见 [CdnFetcher.prepareSwitch]
-  Future<Duration?> prepareSwitch(
+  Future<CdnSwitch?> prepareSwitch(
     String url, {
-    String? audio,
     required Duration position,
     required double rate,
-    required Duration taken,
     required bool atOnce,
   }) {
     final request = ++CdnSource._lastId;
@@ -271,10 +293,8 @@ class CdnSession {
         _id,
         request,
         _indexOf(url),
-        audio == null ? null : _indexOf(audio),
         position,
         rate,
-        taken,
         atOnce,
       ),
     );
@@ -295,24 +315,29 @@ class CdnSession {
 }
 
 class _Open {
-  const _Open(this.id, this.tracks);
+  const _Open(this.id, this.tracks, this.ahead, this.size);
 
   final int id;
   final List<CdnTrack> tracks;
+  final CdnAhead? ahead;
+  final (int, int)? size;
 }
 
-class _Preload extends _Open {
-  const _Preload(super.id, super.tracks, this.length, this.whenIdle);
+class _Preload {
+  const _Preload(this.id, this.tracks, this.ahead, this.whenIdle);
 
-  final Duration length;
+  final int id;
+  final List<CdnTrack> tracks;
+  final CdnAhead? ahead;
   final bool whenIdle;
 }
 
 class _Prepare {
-  const _Prepare(this.id, this.indexes);
+  const _Prepare(this.id, this.indexes, this.position);
 
   final int id;
   final List<int> indexes;
+  final Duration position;
 }
 
 class _Add {
@@ -327,20 +352,16 @@ class _PrepareSwitch {
     this.id,
     this.request,
     this.index,
-    this.audio,
     this.position,
     this.rate,
-    this.taken,
     this.atOnce,
   );
 
   final int id;
   final int request;
   final int index;
-  final int? audio;
   final Duration position;
   final double rate;
-  final Duration taken;
   final bool atOnce;
 }
 

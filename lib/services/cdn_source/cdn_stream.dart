@@ -29,10 +29,10 @@ external void _write(
 external void _end(int id, int seeks);
 
 @Native<Bool Function(Int64, Int64)>(
-  symbol: 'cdn_stream_wait_empty',
+  symbol: 'cdn_stream_is_waiting',
   isLeaf: true,
 )
-external bool _waitEmpty(int id, int seeks);
+external bool _isWaiting(int id, int seeks);
 
 /// mpv 打开 cdn:// 地址时调用的函数，见 mpv_stream_cb_add_ro
 Pointer<NativeFunction<CdnStreamOpen>> get cdnStreamOpen =>
@@ -50,14 +50,14 @@ class CdnStreams {
     switch (event) {
       case [_Event.open, final int id, _, final String url]:
         final [..., session, index] = url.split('/');
-        final serve = _fetcher.openTrack(int.parse(session), int.parse(index));
-        _streams[id] = _Stream(id, serve)..start(0, 0);
+        final file = _fetcher.openTrack(int.parse(session), int.parse(index));
+        _streams[id] = _Stream(id, file)..start(0, 0);
       case [_Event.seek, final int id, final int seeks, final int position]:
         _streams[id]!.start(seeks, position);
-      case [_Event.empty, final int id, _, _]:
-        _streams[id]!._reader!._onEmpty();
+      case [_Event.waiting, final int id, _, _]:
+        _streams[id]!._reader!._onWaiting();
       case [_Event.close, final int id, _, _]:
-        _streams.remove(id)!._reader!.close();
+        _streams.remove(id)!.close();
     }
   }
 }
@@ -65,52 +65,55 @@ class CdnStreams {
 abstract final class _Event {
   static const open = 0;
   static const seek = 1;
-  static const empty = 2;
+  static const waiting = 2;
   static const close = 3;
 }
 
 class _Stream {
-  _Stream(this._id, this._serve);
+  _Stream(this._id, this._file);
 
   final int _id;
 
   /// 会话已经关闭时为 null
-  final CdnServe? _serve;
+  final CdnFile? _file;
   _Reader? _reader;
 
   void start(int seeks, int position) {
-    final previous = _reader?..close();
-    final reader = _reader = _Reader(_id, seeks, previous?.size ?? 0);
-    if (_serve case final serve?) {
-      serve(reader, position);
+    _reader?.close();
+    final reader = _reader = _Reader(_id, seeks);
+    if (_file case final file?) {
+      file.read(reader, position);
     } else {
       reader.end();
     }
   }
+
+  void close() {
+    _reader!.close();
+    _file?.close();
+  }
 }
 
 class _Reader extends CdnReader {
-  _Reader(this._id, this._seeks, super.size);
+  _Reader(this._id, this._seeks);
 
   final int _id;
 
   /// seek 的次数。mpv 又 seek 过时，写入的数据会被丢弃
   final int _seeks;
-  Completer<void>? _emptied;
+  Completer<void>? _waiting;
 
   @override
-  void add(List<int> data) {
-    final bytes = data is Uint8List ? data : Uint8List.fromList(data);
-    _write(_id, _seeks, size, bytes.address, bytes.length);
-  }
+  void add(Uint8List data) =>
+      _write(_id, _seeks, size, data.address, data.length);
 
   @override
   Future<void> flush() async {
-    if (_waitEmpty(_id, _seeks)) await (_emptied = Completer()).future;
+    if (!_isWaiting(_id, _seeks)) await (_waiting = Completer()).future;
   }
 
   @override
   void end() => _end(_id, _seeks);
 
-  void _onEmpty() => _emptied!.complete();
+  void _onWaiting() => _waiting!.complete();
 }

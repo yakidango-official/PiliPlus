@@ -127,48 +127,154 @@ Uint8List randomBytes(int length, [int seed = 1]) {
   );
 }
 
-/// 假的 DASH 文件，开头有索引，内容从 start 开始，一共 [segments] 段，每段 [segmentSize] 字节、
-/// [seconds] 秒
+/// 大端的整数
+Uint8List _uint(int bytes, int value) =>
+    Uint8List.sublistView(ByteData(8)..setUint64(0, value), 8 - bytes);
+
+Uint8List _box(String type, List<List<int>> contents) {
+  final content = BytesBuilder();
+  contents.forEach(content.add);
+  return (BytesBuilder()
+        ..add(_uint(4, content.length + 8))
+        ..add(type.codeUnits)
+        ..add(content.takeBytes()))
+      .takeBytes();
+}
+
+/// 假的 DASH 文件（fMP4），结构和真的一样，各帧的内容是随机的。
+/// 第一段从 start 开始，一共 [segments] 段，每段 [segmentSize] 字节、[seconds] 秒
 ({Uint8List data, int start}) dashFile({
   required int segments,
   required int segmentSize,
   double seconds = 5,
+  // 第一段是什么时刻，单位是 1/16000 秒
   int startTime = 0,
+  // 各帧写的时刻比播放的时刻晚多少
+  int delay = 0,
   int version = 0,
   int seed = 1,
+  String codec = 'hev1',
+  (int, int) size = (640, 360),
+  int depth = 8,
+  // 各段里有没有解码参数
+  bool hasParameters = true,
 }) {
   const timescale = 16000;
-  final builder = BytesBuilder();
-  void add(int bytes, int value) {
-    final data = ByteData(8)..setUint64(0, value);
-    builder.add(Uint8List.sublistView(data, 8 - bytes));
-  }
-
-  void addBox(String type, int size) {
-    add(4, size);
-    builder.add(type.codeUnits);
-  }
-
-  addBox('ftyp', 32);
-  builder.add(Uint8List(24));
-  addBox('moov', 900);
-  builder.add(Uint8List(892));
   final timeBytes = version == 0 ? 4 : 8;
-  addBox('sidx', 24 + timeBytes * 2 + segments * 12);
-  add(1, version);
-  add(3, 0);
-  add(4, 1); // 哪一路
-  add(4, timescale);
-  add(timeBytes, startTime);
-  add(timeBytes, 0); // 隔多少字节开始
-  add(2, 0);
-  add(2, segments);
-  for (int i = 0; i < segments; i++) {
-    add(4, segmentSize);
-    add(4, (seconds * timescale).round());
-    add(4, 0x90000000);
-  }
+  final duration = (seconds * timescale).round();
+  final (width, height) = size;
+
+  final moov = _box('moov', [
+    _box('mvhd', [Uint8List(12), _uint(4, 1000), Uint8List(84)]),
+    _box('trak', [
+      _box('tkhd', [
+        Uint8List(76),
+        _uint(4, width << 16),
+        _uint(4, height << 16),
+      ]),
+      if (delay != 0)
+        _box('edts', [
+          _box('elst', [
+            _uint(4, version << 24),
+            _uint(4, 1),
+            _uint(timeBytes, 0),
+            _uint(timeBytes, delay),
+            _uint(4, 1 << 16),
+          ]),
+        ]),
+      _box('mdia', [
+        _box('mdhd', [Uint8List(12), _uint(4, timescale), Uint8List(8)]),
+        _box('minf', [
+          _box('stbl', [
+            _box('stsd', [
+              Uint8List(4),
+              _uint(4, 1),
+              _box(codec, [
+                Uint8List(24),
+                _uint(2, width),
+                _uint(2, height),
+                Uint8List(50),
+                if (codec == 'hev1')
+                  _box('hvcC', [
+                    [1, 1],
+                    Uint8List(14),
+                    [1, depth - 8, depth - 8, 0, 0, 3, 0],
+                  ]),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]),
+    _box('mvex', [
+      _box('trex', [
+        Uint8List(4),
+        for (final value in [1, 1, 0, 0, 0x10000]) _uint(4, value),
+      ]),
+    ]),
+  ]);
+  final sidx = _box('sidx', [
+    _uint(4, version << 24),
+    _uint(4, 1), // 哪一路
+    _uint(4, timescale),
+    _uint(timeBytes, startTime),
+    _uint(timeBytes, 0), // 隔多少字节开始
+    _uint(4, segments),
+    for (int i = 0; i < segments; i++) ...[
+      _uint(4, segmentSize),
+      _uint(4, duration),
+      _uint(4, 0x90000000),
+    ],
+  ]);
+
+  // 除了第一帧，后面几帧的大小
+  const others = [20, 30, 40];
+  Uint8List moof(int index, int start, int first) => _box('moof', [
+    _box('mfhd', [Uint8List(4), _uint(4, index + 1)]),
+    _box('traf', [
+      // 时长写在这里，其余的用文件开头的默认值
+      _box('tfhd', [_uint(4, 0x20008), _uint(4, 1), _uint(4, duration ~/ 4)]),
+      _box('tfdt', [
+        _uint(4, version << 24),
+        _uint(timeBytes, startTime + delay + index * duration),
+      ]),
+      _box('trun', [
+        _uint(4, 0x205),
+        _uint(4, 1 + others.length),
+        _uint(4, start),
+        _uint(4, 0x2000000),
+        for (final size in [first, ...others]) _uint(4, size),
+      ]),
+    ]),
+  ]);
+  final headLength = moof(0, 0, 0).length + 8;
+  final first = segmentSize - headLength - others.fold<int>(0, (a, b) => a + b);
+
+  final builder = BytesBuilder()
+    ..add(_box('ftyp', [Uint8List(24)]))
+    ..add(moov)
+    ..add(sidx);
   final start = builder.length;
-  builder.add(randomBytes(segments * segmentSize, seed));
+  for (int i = 0; i < segments; i++) {
+    final content = randomBytes(segmentSize - headLength, seed * 1000 + i);
+    final bytes = ByteData.sublistView(content);
+    // VPS、SPS、PPS 各 10 字节，后面是 IDR 帧
+    int at = 0;
+    for (final type in [
+      if (hasParameters) ...[32, 33, 34],
+      19,
+    ]) {
+      final length = type == 19 ? first - at : 10;
+      bytes
+        ..setUint32(at, length - 4)
+        ..setUint8(at + 4, type << 1);
+      at += length;
+    }
+    builder
+      ..add(moof(i, headLength, first))
+      ..add(_uint(4, content.length + 8))
+      ..add('mdat'.codeUnits)
+      ..add(content);
+  }
   return (data: builder.takeBytes(), start: start);
 }
