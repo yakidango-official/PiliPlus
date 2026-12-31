@@ -23,14 +23,17 @@ typedef _AddProtocol<T> = T Function(
   Pointer<NativeFunction<CdnStreamOpen>> open,
 );
 
-/// 重新请求 playurl，返回同样的各路流，顺序与 [CdnSource.open] 的 tracks 一致
-typedef CdnRenew = Future<List<CdnTrack>?> Function();
+/// 重新请求 playurl，按 [CdnSession.urls] 的顺序返回同样的各路流，没有的为 null
+typedef CdnRenew = Future<List<CdnTrack?>?> Function();
 
 /// 在线点播的数据源：播放器打开的是 cdn:// 地址，数据由 [CdnFetcher] 取来交给它。
 ///
 /// 取数据在单独的 isolate：视频数据是大量小块，不宜都经过 UI isolate。
 abstract final class CdnSource {
   static final _sessions = <int, CdnSession>{};
+
+  /// 等待结果的 [CdnSession.prepareSwitch]
+  static final _switches = <int, Completer<Duration?>>{};
   static int _lastId = 0;
   static Future<void>? _starting;
   static SendPort? _isolate;
@@ -64,6 +67,8 @@ abstract final class CdnSource {
           _renew(id);
         case (final int id, final int index, final String url):
           _sessions[id]?._sources[index] = url;
+        case (final int request, final Duration? start):
+          _switches.remove(request)!.complete(start);
         case final SendPort isolate:
           started.complete(isolate);
       }
@@ -83,16 +88,7 @@ abstract final class CdnSource {
     if (isolate == null) return null;
     final id = ++_lastId;
     isolate.send(_Open(id, tracks));
-    return _sessions[id] = CdnSession._(
-      id,
-      tracks,
-      [
-        for (int i = 0; i < tracks.length; i++)
-          'cdn://${isolate.nativePort}/$id/$i',
-      ],
-      [for (final track in tracks) track.urls.firstOrNull ?? ''],
-      onRenew,
-    );
+    return _sessions[id] = CdnSession._(isolate, id, tracks, onRenew);
   }
 
   /// 提前取各路流的开头，之后 [open] 同一个文件时接着用，见 [CdnFetcher.preload]。
@@ -123,20 +119,26 @@ abstract final class CdnSource {
     malloc.free(protocol);
   }
 
-  /// [CdnSession.urls] 里的地址，在 EDL 里时连同前面的长度
+  /// [CdnSession.urlOf] 给出的地址，在 EDL 里时连同前面的长度
   static final _url = RegExp(r'(%\d+%)?cdn://\d+/(\d+)/(\d+)');
+
+  /// EDL 里没在播的画面，见 [NetworkSource.videos]
+  static final _unused = RegExp(
+    r'(!new_stream;)?!no_chapters;!no_clip;!delay_open,media_type=video;%\d+%cdn://[\d/]+;',
+  );
 
   /// 把 [text] 里的 cdn:// 地址换成实际在用的 CDN 地址，用于显示和记录
   static String restoreUrls(String text) =>
-      text.replaceAllMapped(_url, (match) {
-        final sources = _sessions[int.parse(match[2]!)]?._sources;
-        if (sources == null) return match[0]!;
-        final url = sources[int.parse(match[3]!)];
+      text.replaceAll(_unused, '').replaceAllMapped(_url, (match) {
+        final url = _sessions[int.parse(match[2]!)]?._sources.elementAtOrNull(
+          int.parse(match[3]!),
+        );
+        if (url == null) return match[0]!;
         return match[1] == null ? url : '%${url.length}%$url';
       });
 
   static Future<void> _renew(int id) async {
-    List<CdnTrack>? tracks;
+    List<CdnTrack?>? tracks;
     try {
       tracks = await _sessions[id]?._onRenew();
     } catch (e, s) {
@@ -148,7 +150,7 @@ abstract final class CdnSource {
   /// 取数据的 isolate
   static void _run((SendPort, bool) args) {
     final (sendPort, allowBadCertificate) = args;
-    final renewing = <int, Completer<List<CdnTrack>?>>{};
+    final renewing = <int, Completer<List<CdnTrack?>?>>{};
     final fetcher = CdnFetcher(
       createClient: () {
         final client = HttpClient()
@@ -180,8 +182,26 @@ abstract final class CdnSource {
             );
           case _Open(:final id, :final tracks):
             fetcher.open(id, tracks);
-          case _Prepare(:final id):
-            fetcher.prepare(id);
+          case _Prepare(:final id, :final indexes):
+            fetcher.prepare(id, indexes);
+          case _Add(:final id, :final track):
+            fetcher.add(id, track);
+          case _PrepareSwitch(:final id, :final request):
+            fetcher
+                .prepareSwitch(
+                  id,
+                  message.index,
+                  audio: message.audio,
+                  position: message.position,
+                  rate: message.rate,
+                  taken: message.taken,
+                  atOnce: message.atOnce,
+                )
+                .then((start) => sendPort.send((request, start)));
+          case _Switch(:final id, :final index, :final start):
+            fetcher.onSwitch(id, index, start: start);
+          case _Switched(:final id, :final index):
+            fetcher.onSwitched(id, index);
           case _Close(:final id):
             fetcher.close(id);
           case _Renewed(:final id, :final tracks):
@@ -198,34 +218,79 @@ abstract final class CdnSource {
 
 /// 一组登记过的流
 class CdnSession {
-  CdnSession._(
-    this._id,
-    this._tracks,
-    this.urls,
-    this._sources,
-    this._onRenew,
-  );
+  CdnSession._(this._isolate, this._id, List<CdnTrack> tracks, this._onRenew)
+    : _files = [for (final track in tracks) track.file],
+      _sources = [for (final track in tracks) track.urls.firstOrNull ?? ''];
 
+  final SendPort _isolate;
   final int _id;
-  final List<CdnTrack> _tracks;
+  final CdnRenew _onRenew;
 
-  /// 交给播放器的地址，与登记的各路流一一对应
-  final List<String> urls;
+  final List<String?> _files;
 
   /// 各路流实际在用的 CDN 地址
   final List<String> _sources;
 
-  final CdnRenew _onRenew;
+  /// 交给播放器的地址，与登记的各路流一一对应
+  List<String> get urls => List.generate(_files.length, urlOf);
 
-  /// 各路流是哪个文件，地址不同也可能是同一个
-  List<String?> get files => [for (final track in _tracks) track.file];
+  /// 第 [index] 路流的地址，还没登记的也可以先放进播放列表，用到之前 [add] 就行
+  String urlOf(int index) => 'cdn://${_isolate.nativePort}/$_id/$index';
+
+  static int _indexOf(String url) => int.parse(url.split('/').last);
+
+  /// [url] 是哪个文件，地址不同的也可能是同一个。不是 [urls] 之一时返回 null
+  String? fileOf(String? url) =>
+      urls.contains(url) ? _files[_indexOf(url!)] : null;
+
+  /// 多登记一路，播放中换成它时用。返回它的地址
+  String add(CdnTrack track) {
+    _files.add(track.file);
+    _sources.add(track.urls.firstOrNull ?? '');
+    _isolate.send(_Add(_id, track));
+    return urlOf(_files.length - 1);
+  }
 
   /// 播放器马上要打开 [urls]，见 [CdnFetcher.prepare]
-  void prepare() => CdnSource._isolate!.send(_Prepare(_id));
+  void prepare(Iterable<String> urls) =>
+      _isolate.send(_Prepare(_id, urls.map(_indexOf).toList()));
+
+  /// 播放中要换成视频 [url]，提前取要用的部分，返回播到哪里换，
+  /// 见 [CdnFetcher.prepareSwitch]
+  Future<Duration?> prepareSwitch(
+    String url, {
+    String? audio,
+    required Duration position,
+    required double rate,
+    required Duration taken,
+    required bool atOnce,
+  }) {
+    final request = ++CdnSource._lastId;
+    _isolate.send(
+      _PrepareSwitch(
+        _id,
+        request,
+        _indexOf(url),
+        audio == null ? null : _indexOf(audio),
+        position,
+        rate,
+        taken,
+        atOnce,
+      ),
+    );
+    return (CdnSource._switches[request] = Completer()).future;
+  }
+
+  /// 播放器要换成视频 [url]，见 [CdnFetcher.onSwitch]
+  void onSwitch(String url, {Duration start = Duration.zero}) =>
+      _isolate.send(_Switch(_id, _indexOf(url), start));
+
+  /// 播放器已经换成 [url]，见 [CdnFetcher.onSwitched]
+  void onSwitched(String url) => _isolate.send(_Switched(_id, _indexOf(url)));
 
   void close() {
     CdnSource._sessions.remove(_id);
-    CdnSource._isolate!.send(_Close(_id));
+    _isolate.send(_Close(_id));
   }
 }
 
@@ -244,9 +309,54 @@ class _Preload extends _Open {
 }
 
 class _Prepare {
-  const _Prepare(this.id);
+  const _Prepare(this.id, this.indexes);
 
   final int id;
+  final List<int> indexes;
+}
+
+class _Add {
+  const _Add(this.id, this.track);
+
+  final int id;
+  final CdnTrack track;
+}
+
+class _PrepareSwitch {
+  const _PrepareSwitch(
+    this.id,
+    this.request,
+    this.index,
+    this.audio,
+    this.position,
+    this.rate,
+    this.taken,
+    this.atOnce,
+  );
+
+  final int id;
+  final int request;
+  final int index;
+  final int? audio;
+  final Duration position;
+  final double rate;
+  final Duration taken;
+  final bool atOnce;
+}
+
+class _Switch {
+  const _Switch(this.id, this.index, this.start);
+
+  final int id;
+  final int index;
+  final Duration start;
+}
+
+class _Switched {
+  const _Switched(this.id, this.index);
+
+  final int id;
+  final int index;
 }
 
 class _Close {
@@ -259,7 +369,7 @@ class _Renewed {
   const _Renewed(this.id, this.tracks);
 
   final int id;
-  final List<CdnTrack>? tracks;
+  final List<CdnTrack?>? tracks;
 }
 
 class _NetworkChanged {

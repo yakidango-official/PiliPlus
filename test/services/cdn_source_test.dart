@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/services/cdn_source/cdn_stream.dart';
+import 'package:PiliPlus/services/cdn_source/segment_index.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -310,7 +311,8 @@ void main() {
     final session = open([
       _track([a.url], file: 'v', bitrate: bitrate),
       _track([b.url], file: 'a', isAudio: true),
-    ])..prepare();
+    ]);
+    session.prepare(session.urls);
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(a.requests, [(0, firstEnd)]);
     expect(b.requests, hasLength(1));
@@ -329,7 +331,92 @@ void main() {
       _track([a.url], file: 'v'),
       _track([a.url], file: 'a', isAudio: true),
     ]);
-    expect(session.files, ['v', 'a']);
+    expect(session.urls.map(session.fileOf), ['v', 'a']);
+    expect(session.fileOf(a.url), isNull);
+    expect(session.fileOf(null), isNull);
+  });
+
+  test('播放中换画质：先取好，换过去时不用等，之前的不再读', () async {
+    final video = dashFile(segments: 20, segmentSize: 100000);
+    b = await FakeCdn.start(video.data);
+    final session = open([
+      _track([a.url], file: 'v1', bitrate: bitrate),
+    ]);
+    final [url] = session.urls;
+    final stream = _Stream.open(url)!;
+    await stream.read(1000);
+    // 播放器正等着取不到的数据
+    a.hangAfter = 0;
+    stream.seek(3000000);
+    bool isWaiting = true;
+    final reading = stream.read(1)..whenComplete(() => isWaiting = false);
+
+    // 之后才登记的地址，可以先放进播放列表
+    final newUrl = session.urlOf(1);
+    expect(session.add(_track([b.url], file: 'v2')), newUrl);
+    expect(session.urls.map(session.fileOf), ['v1', 'v2']);
+    final start = await session.prepareSwitch(
+      newUrl,
+      position: const Duration(milliseconds: 500),
+      rate: 1,
+      taken: Duration.zero,
+      atOnce: false,
+    );
+    expect(start, const Duration(seconds: 5));
+    while (b.requests.length < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    b.requests.clear();
+    session.onSwitch(newUrl, start: start!);
+
+    // 文件从那一段开始
+    final newStream = _Stream.open(newUrl)!;
+    final head = SegmentIndex.parse(video.data)!.headFrom(1);
+    final from = video.start + 100000;
+    expect(await newStream.read(100), head.sublist(0, 100));
+    expect(newStream.size, head.length + video.data.length - from);
+    expect(newStream.seek(head.length + 10), head.length + 10);
+    expect(
+      await newStream.read(50000),
+      video.data.sublist(from + 10, from + 50010),
+    );
+    expect(b.requests, isEmpty);
+    expect(isWaiting, isTrue);
+    session.onSwitched(newUrl);
+    expect(await reading, isEmpty);
+    stream.close();
+    newStream.close();
+  });
+
+  test('显示地址时去掉列表里没在播的画面', () {
+    final session = open([
+      _track([a.url]),
+      _track([b.url], isAudio: true),
+    ]);
+    String quote(String url) => '%${url.length}%$url';
+    String lazy(int index) =>
+        '!no_chapters;!no_clip;!delay_open,media_type=video;'
+        '${quote(session.urlOf(index))}';
+    String media(List<String> streams) =>
+        'Media(edl://${streams.join(';!new_stream;')}, extras: null)';
+    final [video, audio] = [
+      for (final url in session.urls) '!no_chapters;${quote(url)}',
+    ];
+    final [videoSource, audioSource] = [
+      for (final host in [a, b]) '!no_chapters;${quote(host.url)}',
+    ];
+    expect(
+      CdnSource.restoreUrls(media([video, lazy(2), lazy(3), audio])),
+      media([videoSource, audioSource]),
+    );
+    // 换过之后重新加载时，在播的不是第一个
+    session.add(_track([c.url]));
+    expect(
+      CdnSource.restoreUrls(
+        media([lazy(0), '!no_chapters;${quote(session.urlOf(2))}', audio]),
+      ),
+      contains('${quote(c.url)};!new_stream;$audioSource,'),
+    );
   });
 
   test('取数据的 isolate 已经不在时打不开', () {

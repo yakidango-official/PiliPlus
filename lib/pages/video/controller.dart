@@ -72,7 +72,7 @@ import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show Options;
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart'
     show ExtendedNestedScrollViewState, NestedScrollPosition;
-import 'package:flutter/foundation.dart' show kDebugMode, compute, listEquals;
+import 'package:flutter/foundation.dart' show kDebugMode, compute;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:get/get.dart';
@@ -145,8 +145,11 @@ class VideoDetailController extends GetxController
   /// 正在播放的流，[videoUrl]、[audioUrl] 是它的 cdn:// 地址
   CdnSession? _cdnSession;
 
-  /// 开播后换上的音轨，见 [_supplement]
-  CdnSession? _audioSession;
+  /// [_cdnSession] 里登记的各路流，播放中换成别的时增加
+  List<BaseItem> _items = const [];
+
+  /// 播放中可以换成的画面，见 [NetworkSource.videos]
+  List<String>? _videoUrls;
 
   /// 用列表随带的地址开播后，还在请求的 playurl，见 [_supplement]
   Future<LoadingState<PlayUrlModel>>? _playUrl;
@@ -691,15 +694,10 @@ class VideoDetailController extends GetxController
     return bestVideo ?? videoList.first;
   }
 
-  /// 更新画质、音质
-  void updatePlayer() {
+  /// 换成选好的画质、编码、音质，换好后提示 [message]
+  Future<void> updatePlayer(String message) async {
     final currentVideoQa = this.currentVideoQa.value;
     if (currentVideoQa == null) return;
-    _autoPlay.value = true;
-    playedTime = plPlayerController.currentPosition;
-    plPlayerController
-      ..isBuffering.value = false
-      ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
 
@@ -711,9 +709,88 @@ class VideoDetailController extends GetxController
         orElse: () => data.dash!.audio!.first,
       );
     }
-    _openDash(firstVideo, firstAudio);
 
-    playerInit();
+    if (_switchTracks(firstAudio) case final switched?) {
+      SmartDialog.showToast('正在切换');
+      if (!await switched) return;
+    } else {
+      _autoPlay.value = true;
+      playedTime = plPlayerController.currentPosition;
+      plPlayerController
+        ..isBuffering.value = false
+        ..buffered.value = 0;
+      _openDash(firstVideo, firstAudio);
+      playerInit();
+    }
+    SmartDialog.showToast(message);
+  }
+
+  /// 播放中换成 [firstVideo] 和 [audio]，声音和画面都不停。换好后返回 true，
+  /// 中途又换成别的时返回 false。不能这样换时返回 null，由调用方重新打开
+  Future<bool>? _switchTracks(AudioItem? audio) {
+    final session = _cdnSession;
+    final hasAudio = audioUrl?.isNotEmpty == true;
+    final needsVideo = session?.fileOf(videoUrl) != _fileOf(firstVideo);
+    final needsAudio =
+        audio != null && session?.fileOf(audioUrl) != _fileOf(audio);
+    if (!needsVideo && !needsAudio) return Future.value(true);
+    if (session == null ||
+        firstVideo.width == null ||
+        firstVideo.height == null ||
+        !_isUsingPlayer ||
+        !plPlayerController.hasOpened(videoUrl) ||
+        // 音量均衡的滤镜接在打开时的音轨上，换不了
+        needsAudio &&
+            (!hasAudio || plPlayerController.enableAudioNormalization)) {
+      return null;
+    }
+
+    final switched = needsVideo ? _switchVideo() : Future.value(true);
+    if (switched != null && needsAudio) {
+      final url = audioUrl = _addTrack(audio);
+      plPlayerController
+          .switchAudio(url)
+          .whenComplete(() => session.onSwitched(url));
+    }
+    return switched;
+  }
+
+  /// 见 [PlPlayerController.switchVideo]
+  Future<bool>? _switchVideo({bool willSeek = false}) {
+    final session = _cdnSession;
+    if (session == null) return null;
+    final audio = audioUrl?.isNotEmpty == true ? audioUrl : null;
+    final url = _addTrack(firstVideo);
+    final switched = plPlayerController.switchVideo(
+      url,
+      width: firstVideo.width!,
+      height: firstVideo.height!,
+      prepare:
+          ({
+            required position,
+            required rate,
+            required taken,
+            required atOnce,
+          }) => session.prepareSwitch(
+            url,
+            audio: audio,
+            position: position,
+            rate: rate,
+            taken: taken,
+            atOnce: atOnce,
+          ),
+      onSwitch: (start) => session.onSwitch(url, start: start),
+      onSwitched: () => session.onSwitched(url),
+      restart: () => _switchVideo(willSeek: true),
+      willSeek: willSeek,
+    );
+    if (switched != null) videoUrl = url;
+    return switched;
+  }
+
+  String _addTrack(BaseItem item) {
+    _items.add(item);
+    return _cdnSession!.add(_trackOf(item, isCard: data.isCard));
   }
 
   /// 返回交给播放器的地址，与 [tracks] 一一对应。[CdnSource] 没能启动时直连
@@ -728,73 +805,76 @@ class VideoDetailController extends GetxController
 
   /// 只听声音时不打开视频流，没有排队的
   void _prepareTracks() {
-    if (!plPlayerController.onlyPlayAudio.value) _cdnSession?.prepare();
+    if (plPlayerController.onlyPlayAudio.value) return;
+    _cdnSession?.prepare(
+      [?videoUrl, ?audioUrl].where(_cdnSession!.urls.contains),
+    );
   }
 
   void _closeTracks() {
     _cdnSession?.close();
-    _audioSession?.close();
-    _cdnSession = _audioSession = null;
+    _cdnSession = null;
   }
+
+  static String _fileOf(BaseItem item) =>
+      Uri.parse(item.playUrls.first).pathSegments.last;
 
   static CdnTrack _trackOf(BaseItem item, {bool isCard = false}) {
     final isAudio = item is AudioItem;
     return CdnTrack(
       VideoUtils.getCdnUrls(item.playUrls, isAudio: isAudio),
       headers: playerHeaders(isCard),
-      file: Uri.parse(item.playUrls.first).pathSegments.last,
+      file: _fileOf(item),
       bitrate: item.bandWidth ?? 0,
       isAudio: isAudio,
+      indexEnd: item.indexEnd,
       race:
           VideoUtils.cdnService == CDNService.auto &&
           !(isAudio && VideoUtils.disableAudioCDN),
     );
   }
 
-  /// 当前 [data] 里的 [video] 和 [audio]
-  List<CdnTrack> _tracksOf(VideoItem video, AudioItem? audio) => [
-    _trackOf(video, isCard: data.isCard),
-    if (audio != null) _trackOf(audio, isCard: data.isCard),
-  ];
-
-  /// 重新请求 playurl，取同一画质、编码和音质的流
-  Future<List<CdnTrack>?> _renewDash(
-    VideoItem video, [
-    AudioItem? audio,
-  ]) async {
+  /// 重新请求 playurl，取与 [items] 同样画质、编码和音质的流
+  Future<List<CdnTrack?>?> _renewDash(List<BaseItem> items) async {
     // 列表随带的地址取不到时，playurl 已经在请求了
-    final playUrl = _playUrl ?? _getVideoUrl(video.id);
+    final playUrl =
+        _playUrl ?? _getVideoUrl(items.whereType<VideoItem>().last.id);
     final dash = (await playUrl).dataOrNull?.dash;
-    final newVideo = dash?.video?.firstWhereOrNull(
-      (e) => e.id == video.id && e.codecid == video.codecid,
-    );
-    final newAudio = dash?.audio?.firstWhereOrNull((e) => e.id == audio?.id);
-    if (newVideo == null || (audio != null && newAudio == null)) return null;
-    return [_trackOf(newVideo), if (newAudio != null) _trackOf(newAudio)];
+    if (dash == null) return null;
+    BaseItem? find(BaseItem item) => item is AudioItem
+        ? dash.audio?.firstWhereOrNull((e) => e.id == item.id)
+        : dash.video?.firstWhereOrNull(
+            (e) => e.id == item.id && e.codecid == item.codecid,
+          );
+    return [
+      for (final item in items)
+        if (find(item) case final newItem?) _trackOf(newItem) else null,
+    ];
   }
 
+  /// 一次播放里最多换这么多次，再换时重新打开
+  static const _maxSwitches = 16;
+
   void _openDash(VideoItem video, AudioItem? audio) {
+    final items = _items = [video, ?audio];
     final urls = _openTracks(
-      _tracksOf(video, audio),
-      () => _renewDash(video, audio),
+      [for (final item in items) _trackOf(item, isCard: data.isCard)],
+      () => _renewDash(items),
     );
     videoUrl = urls.first;
     audioUrl = audio == null ? '' : urls.last;
-  }
-
-  /// 画面还用已经打开的，只取 [audio]。[video] 是正在播的
-  void _openAudio(VideoItem video, AudioItem audio) {
-    _audioSession = CdnSource.open(
-      [_trackOf(audio)],
-      onRenew: () async => (await _renewDash(video, audio))?.sublist(1),
-    );
-    audioUrl = _audioSession!.urls.single;
+    if (_cdnSession case final session?) {
+      _videoUrls = [
+        urls.first,
+        for (int i = 0; i < _maxSwitches; i++) session.urlOf(urls.length + i),
+      ];
+    }
   }
 
   /// 单独取 [video] 的画面，用于动态截图。[CdnSource] 没能启动时返回 null
   CdnSession? openVideo(VideoItem video) => CdnSource.open(
-    _tracksOf(video, null),
-    onRenew: () => _renewDash(video),
+    [_trackOf(video, isCard: data.isCard)],
+    onRenew: () => _renewDash([video]),
   );
 
   void _openDurl(List<Durl> durl) {
@@ -873,7 +953,7 @@ class VideoDetailController extends GetxController
     _prepareTracks();
   }
 
-  /// playurl 返回后补上其余的信息，不中断播放。有更高的音质时只换音轨，画面不停
+  /// playurl 返回后补上其余的信息，不中断播放。有更高的画质、音质时换成它们
   Future<void> _supplement(Future<LoadingState<PlayUrlModel>> playUrl) async {
     final result = await playUrl;
     // 已经退出、换了视频，或者重新请求过
@@ -881,28 +961,13 @@ class VideoDetailController extends GetxController
     _playUrl = null;
 
     bool needsOpen = false;
-    bool needsAudio = false;
     final response = result.dataOrNull;
     if (response?.dash?.video?.isNotEmpty == true) {
       _setData(response!);
       final audio = _selectDash();
-      final oldFiles = _cdnSession?.files;
-      final files = [
-        for (final track in _tracksOf(firstVideo, audio)) track.file,
-      ];
-      if (!listEquals(oldFiles, files)) {
-        // 音量均衡的滤镜接在打开时的音轨上，换不了
-        needsAudio =
-            audio != null &&
-            oldFiles?.length == 2 &&
-            oldFiles!.first == files.first &&
-            !plPlayerController.enableAudioNormalization;
-        if (needsAudio) {
-          _openAudio(firstVideo, audio);
-        } else {
-          needsOpen = true;
-          _openDash(firstVideo, audio);
-        }
+      if (_switchTracks(audio) == null) {
+        needsOpen = true;
+        _openDash(firstVideo, audio);
       }
     } else if (result is Error) {
       result.toast();
@@ -915,7 +980,6 @@ class VideoDetailController extends GetxController
       playerInit(autoplay: plPlayerController.willPlay);
       return;
     }
-    if (needsAudio) plPlayerController.switchAudio(audioUrl!);
     if (vttSubtitlesIndex.value == -1) _queryPlayInfo();
   }
 
@@ -994,7 +1058,13 @@ class VideoDetailController extends GetxController
     await plPlayerController.setDataSource(
       isFileSource
           ? FileSource.fromEntry(entry)
-          : NetworkSource(videoSource: videoUrl!, audioSource: audioUrl),
+          : NetworkSource(
+              videoSource: videoUrl!,
+              audioSource: audioUrl,
+              videos: _videoUrls?.contains(videoUrl) == true
+                  ? _videoUrls
+                  : null,
+            ),
       seekTo: seek,
       duration: data.timeLength == null
           ? null

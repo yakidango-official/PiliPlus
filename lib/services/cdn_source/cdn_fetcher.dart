@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' show max, min;
+import 'dart:typed_data';
+
+import 'package:PiliPlus/services/cdn_source/segment_index.dart';
+import 'package:collection/collection.dart';
 
 /// 一路流（视频或音频）的候选地址
 class CdnTrack {
@@ -11,6 +15,7 @@ class CdnTrack {
     this.bitrate = 0,
     this.isAudio = false,
     this.race = false,
+    this.indexEnd,
   });
 
   /// 依次使用的地址
@@ -29,6 +34,9 @@ class CdnTrack {
 
   /// 是否竞速、按测速切换。否则一直用第一个，失败才换下一个
   final bool race;
+
+  /// 文件开头的索引到哪里为止，见 [SegmentIndex]。未知为 null
+  final int? indexEnd;
 }
 
 /// 播放器打开后从某个位置开始的一次读取，seek 之后是新的一次
@@ -77,7 +85,8 @@ typedef CdnServe = Future<void> Function(CdnReader reader, int position);
 /// * 数据一段一段地取，见 [_Track._segmentLength]；
 /// * 主机失败就从断点换下一个地址，见 [_Track._open]、[_Segment._fail]；
 /// * 地址都用尽后重新请求 playurl，见 [_Session.renew]；
-/// * 播放器打开之前就取开头，见 [prepare]、[preload]。
+/// * 播放器打开之前就取开头，见 [prepare]、[preload]；
+/// * 播放中换画质，提前取要用的部分，见 [prepareSwitch]。
 ///
 /// 「自动」的 DASH（[CdnTrack.race]）还有：
 /// * 前两个地址竞速，见 [_Track._compete]；
@@ -104,8 +113,8 @@ class CdnFetcher {
 
   final HttpClient Function() _createClient;
 
-  /// 重新请求会话的 playurl，返回各路流，失败时返回 null
-  final Future<List<CdnTrack>?> Function(int id) _onRenew;
+  /// 重新请求会话的 playurl，按登记的顺序返回各路流，没有的为 null
+  final Future<List<CdnTrack?>?> Function(int id) _onRenew;
 
   /// 会话的第 index 路流改从 url 取数据
   final void Function(int id, int index, String url) _onSource;
@@ -140,16 +149,21 @@ class CdnFetcher {
   /// 播放器已经打开的不受影响，它可能还在用，这时结束会被当成播放结束
   void close(int id) {
     if (id == _preloadId) return _cancelPreload();
-    _sessions.remove(id)?.tracks.forEach((track) => track._head?.close());
+    _sessions.remove(id)
+      ?..cancelSwitch()
+      ..tracks.forEach((track) => track._head?.close());
   }
 
-  /// 播放器马上要打开会话的各路流。它打开一路才打开下一路，这里先一起取开头，不让后面的排队。
-  /// 分段的 FLV/MP4 一段接一段地播，不提前取
-  void prepare(int id) {
+  /// 会话里多登记一路，播放中换成它时用
+  void add(int id, CdnTrack track) => _sessions[id]?.add(track);
+
+  /// 播放器马上要打开会话的第 [indexes] 路流。它打开一路才打开下一路，这里先一起取开头，
+  /// 不让后面的排队。分段的 FLV/MP4 一段接一段地播，不提前取
+  void prepare(int id, List<int> indexes) {
     final session = _sessions[id];
     if (session == null) return;
     session.restart();
-    for (final track in session.tracks) {
+    for (final track in indexes.map((i) => session.tracks[i])) {
       if (track._file == null || track._head != null) continue;
       track.restart();
       track._head = _Head(this).._start(track);
@@ -195,14 +209,136 @@ class CdnFetcher {
     if (session == null) return null;
     session.restart();
     final track = session.tracks[index];
-    // [prepare] 已经替它开始取了，接着用选好的主机
-    if (track._head?._track != track) track.restart();
-    return (reader, position) {
+    // [prepare]、[prepareSwitch] 已经替它开始取了，接着用选好的主机
+    final isPrepared =
+        track._head?._track == track ||
+        track._reader == null && track._parts.isNotEmpty;
+    if (!isPrepared) track.restart();
+    final cut = track._cut;
+    track._cut = null;
+    return (reader, position) async {
+      if (track._isStopped && !track._isLeaving) return reader.end();
+      if (cut != null) (reader, position) = cut.map(reader, position);
+      track._reader = reader;
       if (_reading++ == 0) _idle = Completer();
-      return track.serve(reader, position).whenComplete(() {
+      try {
+        await track.serve(reader, position);
+      } finally {
         if (--_reading == 0) _idle.complete();
-      });
+      }
     };
+  }
+
+  /// 播放中要换成会话的第 [index] 路视频，提前取播放器换过去时读的部分：文件开头和那一段画面。
+  /// [position] 是播放到哪里了，[rate] 是倍速，[taken] 是解码器、滤镜已经读到它以后多久。
+  ///
+  /// [atOnce] 时马上就换，播放器从 [position] 开始读。它等到手里的数据才会换过去，
+  /// 这里先开始取，它边取边读。声音不取：它可能正在取，换过去后还接着用。
+  ///
+  /// 否则返回播到哪里换：[_lead] 以后的下一段的开头。到那时还没取到的话，播放器会停下来等。
+  /// 声音（第 [audio] 路）那时也会重新读，一起提前取。
+  /// 正在播的画面也只取到那时播放器读到的一段，带宽留给新的。
+  ///
+  /// 换之前调用 [onSwitch]。中途重新调用、关闭时放弃，返回 null
+  Future<Duration?> prepareSwitch(
+    int id,
+    int index, {
+    int? audio,
+    required Duration position,
+    required double rate,
+    Duration taken = Duration.zero,
+    bool atOnce = false,
+  }) async {
+    final session = _sessions[id];
+    if (session == null) return null;
+    final clock = Stopwatch()..start();
+    final video = session.tracks[index];
+    final sound = audio == null || atOnce ? null : session.tracks[audio];
+    final loader = session.startSwitch([video, ?sound]);
+    final ahead = taken + _ahead * max(rate, 1);
+    if (atOnce) {
+      final segments = await loader.indexOf(video);
+      if (segments != null && !loader.isCancelled) {
+        await loader.load(
+          video,
+          segments.range(
+            position - _reorder,
+            segments.endOf(position + ahead),
+          ),
+        );
+      }
+      return null;
+    }
+
+    final playing = session.tracks.lastWhereOrNull(
+      (e) => !e._isAudio && e._isReading && e != video,
+    );
+    final playingIndex = playing == null ? null : loader.indexOf(playing);
+    final indexes = await Future.wait([video, ?sound].map(loader.indexOf));
+    if (loader.isCancelled) return null;
+    // 没有索引，不能提前取
+    final segments = indexes.first;
+    if (segments == null) return Duration.zero;
+
+    final first = segments.at(position + (clock.elapsed + _lead) * rate) + 1;
+    final start = segments.starts[first];
+    // 播完之前来不及换，返回的位置播不到
+    if (first == segments.length) return start;
+
+    playingIndex?.then((index) {
+      if (index == null) return;
+      loader.hold(playing!, index.offsetAt(index.endOf(start + ahead)));
+    });
+    final end = segments.endOf(start + ahead);
+    loader.load(video, segments.range(start, end));
+    if (sound != null) {
+      final range = indexes.last?.range(start - _rewind, end);
+      if (range != null) loader.load(sound, range);
+    }
+    return start;
+  }
+
+  /// 至少留这么久来取
+  static const _lead = Duration(seconds: 1);
+
+  /// 播放器换过去时，从当前位置往回多久的地方开始读
+  static const _rewind = Duration(seconds: 1);
+
+  /// 帧不按显示的顺序存放，跳到一段的开头时，FFmpeg 会从前一段开始读，跳到后面一点就不会。
+  /// 各种编码的第一帧最多晚 4 帧显示，比它长就行
+  static const _reorder = Duration(milliseconds: 300);
+
+  /// 换过去后还够播多久，后面的由播放器接着读
+  static const _ahead = Duration(seconds: 3);
+
+  /// 播放器要换成会话的第 [index] 路视频，在它执行命令之前调用，执行完后调用 [onSwitched]。
+  ///
+  /// [start] 是 [prepareSwitch] 返回的，播到那里才换时，给播放器的文件就从那一段开始。
+  /// 它换过去时会从当前位置往回一些读起，文件完整的话，要从那里之前的关键帧一直解码到当前位置，
+  /// 画面才接着动。之后要跳转到 [start] 之前时，得换成另外登记的一路。
+  ///
+  /// 它读之前的画面时，换好之前都让它等着。告诉它没有了的话，它会接着读声音，
+  /// 读完已经取到的就要等网络，等到了才去读换成的画面
+  void onSwitch(int id, int index, {Duration start = Duration.zero}) {
+    final session = _sessions[id];
+    if (session == null) return;
+    final current = session.tracks[index];
+    current._cut = start == Duration.zero
+        ? null
+        : _Cut(current._segments!, current._segments!.at(start));
+    for (final track in session.tracks.take(index)) {
+      track._isLeaving = !track._isAudio;
+    }
+  }
+
+  /// 播放器已经换成会话的第 [index] 路，不再读在它之前登记的视频，[index] 是音频时则是音频
+  void onSwitched(int id, int index) {
+    final session = _sessions[id];
+    if (session == null) return;
+    final isAudio = session.tracks[index]._isAudio;
+    for (final track in session.tracks.take(index)) {
+      if (track._isAudio == isAudio) track.stop();
+    }
   }
 
   /// 换网络后旧连接和测速都不再适用，下次取数据前重新请求 playurl
@@ -382,17 +518,199 @@ class _Head extends CdnReader {
   }
 }
 
+/// 从某一段开始的文件，见 [SegmentIndex.headFrom]
+class _Cut {
+  _Cut(SegmentIndex index, int first)
+    : this._(index.headFrom(first), index.offsets[first]);
+
+  _Cut._(this._head, int offset) : _skipped = offset - _head.length;
+
+  final Uint8List _head;
+
+  /// 开头以后的内容，在原来的文件里往后多少
+  final int _skipped;
+
+  /// 播放器从 [position] 开始读这个文件时，怎样读原来的文件
+  (CdnReader, int) map(CdnReader reader, int position) => (
+    _CutReader(reader, _skipped, [
+      if (position < _head.length) Uint8List.sublistView(_head, position),
+    ]),
+    max(position, _head.length) + _skipped,
+  );
+}
+
+/// 把从原来的文件读到的交给播放器，见 [_Cut]
+class _CutReader extends CdnReader {
+  _CutReader(this._target, this._skipped, this._head)
+    : super(_target.size == 0 ? 0 : _target.size + _skipped) {
+    _target._onClosed = close;
+  }
+
+  final CdnReader _target;
+  final int _skipped;
+
+  /// 还没有交出去的文件开头
+  final List<Uint8List> _head;
+
+  @override
+  void add(List<int> data) {
+    _target._size = size - _skipped;
+    _head
+      ..forEach(_target.add)
+      ..clear();
+    _target.add(data);
+  }
+
+  @override
+  Future<void> flush() => _target.flush();
+
+  @override
+  void end() => _target.end();
+}
+
+/// 换画质时提前取的一段，见 [CdnFetcher.prepareSwitch]。播放器可以边取边读
+class _Part extends CdnReader {
+  _Part(this.from, int to, super.size) : _buffer = Uint8List(to - from);
+
+  final int from;
+  final Uint8List _buffer;
+  int _length = 0;
+  bool _isEnded = false;
+
+  /// 又取到一些，或者不再取时完成
+  Completer<void> _changed = Completer();
+
+  /// 取到了哪里
+  int get to => from + _length;
+
+  /// 取完了，或者不再取
+  bool get isDone => _isEnded || _length == _buffer.length;
+
+  Uint8List get bytes => Uint8List.sublistView(_buffer, 0, _length);
+
+  /// [position] 在这一段里，可能还没取到
+  bool contains(int position) =>
+      position >= from && position < (_isEnded ? to : from + _buffer.length);
+
+  @override
+  void add(List<int> data) {
+    _buffer.setRange(_length, _length += data.length, data);
+    _notify();
+  }
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  void end() {
+    _isEnded = true;
+    _notify();
+  }
+
+  void _notify() {
+    _changed.complete();
+    _changed = Completer();
+  }
+}
+
+/// 取一次换画质要用的各段，见 [CdnFetcher.prepareSwitch]
+class _SwitchLoader {
+  _SwitchLoader(this._previous);
+
+  /// 各路上一次取的，可能没取完、没用上，这次要取的里面有时接着用
+  final Map<_Track, List<_Part>> _previous;
+
+  final _parts = <_Part>[];
+
+  /// 各路正在取的。一路的几段依次取，接着用同一条连接
+  final _loading = <_Track, Future<void>>{};
+
+  /// 正在播的画面，和它取到哪里为止
+  (_Track, int)? _held;
+
+  final _cancelled = Completer<void>();
+  bool get isCancelled => _cancelled.isCompleted;
+
+  /// 已经取到的不受影响
+  void cancel() {
+    if (isCancelled) return;
+    _cancelled.complete();
+    for (final part in _parts) {
+      part.close();
+    }
+  }
+
+  /// 换过去之前，正在播的 [track] 取到 [end] 为止。放弃时接着取
+  void hold(_Track track, int end) => _held = (track, end);
+
+  bool isHeld(_Track track, int position) => switch (_held) {
+    (final held, final end) => track == held && position >= end && !isCancelled,
+    null => false,
+  };
+
+  /// 取文件开头，里面有索引就返回，剩下的接着取。没有索引时返回 null
+  Future<SegmentIndex?> indexOf(_Track track) async {
+    if (track._segments case final index?) return index;
+    final head = _add(track, 0, track._headLength);
+    while (true) {
+      if (SegmentIndex.parse(head.bytes) case final index?) {
+        track._size = head.size;
+        return track._segments = index;
+      }
+      if (head.isDone) return null;
+      await head._changed.future;
+    }
+  }
+
+  /// 取 [track] 的文件里的 [range]，见 [SegmentIndex.range]
+  Future<void> load(_Track track, (int, int) range) async {
+    final (from, to) = range;
+    _add(track, from, to);
+    await _loading[track];
+    _previous.remove(track);
+  }
+
+  /// 马上登记，轮到它取之前播放器就读到的话，也等它
+  _Part _add(_Track track, int from, int to) {
+    final part = _Part(from, to, track._size);
+    _parts.add(part);
+    track._parts.add(part);
+    final previous = _loading[track] ?? Future<void>.value();
+    _loading[track] = previous.then(
+      (_) => track.serve(part, from, to: to, parts: _previous[track] ?? []),
+    );
+    return part;
+  }
+}
+
 /// 一次 playurl 请求得到的各路流，地址一起过期、一起更新
 class _Session {
   _Session(this.fetcher, this.id, List<CdnTrack> tracks) {
-    this.tracks = [
-      for (final (index, track) in tracks.indexed) _Track(this, index, track),
-    ];
+    tracks.forEach(add);
   }
 
   final CdnFetcher fetcher;
   final int id;
-  late final List<_Track> tracks;
+  final tracks = <_Track>[];
+
+  void add(CdnTrack track) => tracks.add(_Track(this, tracks.length, track));
+
+  /// 见 [CdnFetcher.prepareSwitch]
+  _SwitchLoader? _switchLoader;
+
+  _SwitchLoader startSwitch(List<_Track> tracks) {
+    cancelSwitch();
+    final previous = {
+      for (final track in tracks) track: track._parts.toList(),
+    };
+    for (final track in tracks) {
+      // 文件开头不管从哪里开始播都要读
+      track._parts = track._parts.where((e) => e.from == 0).toList();
+    }
+    return _switchLoader = _SwitchLoader(previous);
+  }
+
+  void cancelSwitch() => _switchLoader?.cancel();
 
   bool stale = false;
   Future<void>? _renewing;
@@ -435,7 +753,7 @@ class _Session {
     final renewed = await fetcher._onRenew(id);
     for (final (index, track) in tracks.indexed) {
       // 请求失败时重试原来的地址，它们不一定过期了
-      track.reset(renewed?[index]);
+      track.reset(renewed?.elementAtOrNull(index));
     }
   }
 }
@@ -448,7 +766,10 @@ class _Track {
       _file = track.file,
       _bitrate = track.bitrate,
       _isAudio = track.isAudio,
-      _race = track.race {
+      _race = track.race,
+      _headLength = track.indexEnd == null
+          ? 64 * 1024
+          : track.indexEnd! + 8 * 1024 {
     reset();
   }
 
@@ -456,6 +777,7 @@ class _Track {
   static const _competeWait = Duration(milliseconds: 20);
 
   static const _maxSegment = 8 * 1024 * 1024;
+  static const _unlimited = 1 << 62;
 
   static final _contentRange = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$');
 
@@ -465,6 +787,13 @@ class _Track {
   final int _bitrate;
   final bool _isAudio;
   final bool _race;
+
+  /// 文件开头的索引，和第一段的头。不知道索引多长时，几个小时的视频也在这么多里面
+  final int _headLength;
+
+  /// 取到开头后才知道，文件大小在那之前是 0
+  SegmentIndex? _segments;
+  int _size = 0;
 
   List<String> _urls;
   (String userAgent, String? referer) _headers;
@@ -498,6 +827,23 @@ class _Track {
   /// 提前取的开头，播放器从头开始读时用一次
   _Head? _head;
 
+  /// 为换画质提前取的，播放器读完一段才去掉，没读完就跳转时还会再读。换之前就在读的不用，
+  /// 它们是给换的时候重新读准备的，所以每次准备时换成新的列表
+  List<_Part> _parts = [];
+
+  /// 播放器下一次打开时，给它的文件从哪里开始，见 [CdnFetcher.onSwitch]
+  _Cut? _cut;
+
+  /// 播放器最近一次读取
+  CdnReader? _reader;
+  bool get _isReading => _reader?.isClosed == false;
+
+  /// 播放器正在换成别的，见 [CdnFetcher.onSwitch]
+  bool _isLeaving = false;
+
+  /// 播放器已经换成别的，见 [CdnFetcher.onSwitched]
+  bool _isStopped = false;
+
   CdnFetcher get _fetcher => _session.fetcher;
 
   /// 播放器重新打开时，不沿用上次播放的选路状态，历史测速仍在 [_SpeedHistory] 里
@@ -508,6 +854,20 @@ class _Track {
     _slowCount = 0;
     isConnected = true;
   }
+
+  /// 不再使用。播放器可能还在等它的数据，等的时候不会换过去
+  void stop() {
+    _isLeaving = false;
+    _isStopped = true;
+    _reader?.close();
+    _parts = [];
+    // 不影响其余几路重新计次，见 [_Session.onData]
+    isConnected = true;
+  }
+
+  /// 正要换成别的画面，[position] 以后的不会再播，见 [CdnFetcher.prepareSwitch]
+  bool _isHeld(int position) =>
+      _isLeaving || (_session._switchLoader?.isHeld(this, position) ?? false);
 
   /// 从第一个地址开始用，[renewed] 是重新请求到的
   void reset([CdnTrack? renewed]) {
@@ -641,8 +1001,14 @@ class _Track {
     _fetcher._onSource(_session.id, _index, url.toString());
   }
 
-  /// 见 [CdnServe]
-  Future<void> serve(CdnReader reader, int position) async {
+  /// 见 [CdnServe]，取到 [to] 为止，[parts] 里有的不用再取
+  Future<void> serve(
+    CdnReader reader,
+    int position, {
+    int to = _unlimited,
+    List<_Part>? parts,
+  }) async {
+    final available = parts ?? _parts;
     bool started = false;
     void onData(List<int> chunk) {
       if (reader.isClosed) return;
@@ -650,26 +1016,69 @@ class _Track {
       reader.add(chunk);
     }
 
-    if (_head case final head? when position == 0 && reader != head) {
+    if (_head case final head?
+        when position == 0 && reader != head && reader is! _Part) {
       _head = null;
       position = await head.moveTo(reader);
       started = position > 0;
       if (position < reader.size) await reader._orClosed(reader.flush());
     }
 
+    // 收到第一个响应前不知道文件多大
+    int end() => reader.size == 0 ? to : min(to, reader.size);
+
     _Segment? segment;
-    reader._onClosed = () => segment?.close();
-    while (!reader.isClosed && (reader.size == 0 || position < reader.size)) {
+    _Part? part;
+    reader._onClosed = () {
+      segment?.close();
+      // 还在取时跳走了，剩下的不用再取
+      part?.close();
+    };
+    while (!reader.isClosed && position < end()) {
+      if (_isLeaving) {
+        await reader._closed.future;
+        break;
+      }
+      part = segment != null
+          ? null
+          : available.firstWhereOrNull(
+              (e) =>
+                  e.contains(position) &&
+                  (reader.size == 0 || e.size == 0 || reader.size == e.size),
+            );
+      if (part != null) {
+        if (position >= part.to) {
+          await reader._orClosed(part._changed.future);
+          continue;
+        }
+        reader._size = part.size;
+        final next = min(part.to, end());
+        onData(
+          Uint8List.sublistView(
+            part.bytes,
+            position - part.from,
+            next - part.from,
+          ),
+        );
+        position = next;
+        if (!part.isDone) continue;
+        if (position < reader.size) await reader._orClosed(reader.flush());
+        if (!reader.isClosed) available.remove(part);
+        continue;
+      }
+      if (_isHeld(position)) {
+        await reader._orClosed(_session._switchLoader!._cancelled.future);
+        continue;
+      }
       if (_session.stale) {
         await reader._orClosed(_session.renew());
         continue;
       }
-      final next = position + _segmentLength(isFirst: !started);
       final current = segment ??= _Segment(
         this,
         reader,
         position,
-        reader.size == 0 ? next : min(next, reader.size),
+        min(position + _segmentLength(isFirst: !started), end()),
         isFirst: !started,
         onData: onData,
       );
@@ -678,6 +1087,9 @@ class _Track {
         position = current.end;
         segment = null;
         if (position < reader.size) await reader._orClosed(reader.flush());
+      } else if (current._isClosed) {
+        position = current.position;
+        segment = null;
       } else if (!reader.isClosed && !_session.stale && !_useDeferred()) {
         // 播放器打开后会自己重试
         if (reader is _Head) break;
@@ -824,7 +1236,10 @@ class _Segment {
 
   bool get isCompleted => _slices.isEmpty;
 
-  /// 取到全部完成、主机都失败，或者 [close]。没完成的可以再次调用，接着取
+  /// 没完成时，交到了哪里
+  int get position => _slices.first.position;
+
+  /// 取到全部完成、主机都失败、后面的不会再播，或者 [close]。没完成的可以再次调用，接着取
   Future<void> run() async {
     _stopped = Completer();
     if (!_track._competed) {
@@ -837,7 +1252,10 @@ class _Segment {
     _assign();
     final timer = Timer.periodic(
       const Duration(milliseconds: 100),
-      (_) => _hedge(),
+      (_) {
+        _releaseHeld();
+        _hedge();
+      },
     );
     await _stopped.future;
     timer.cancel();
@@ -846,13 +1264,27 @@ class _Segment {
   /// 播放器不再需要
   void close() {
     _isClosed = true;
-    for (final slice in _slices) {
-      final fetch = slice.fetch;
-      if (fetch == null) continue;
-      _track._record(fetch, isCompleted: false);
-      fetch.cancel();
-    }
+    _slices.forEach(_release);
     _stop();
+  }
+
+  /// 不会再播的不再取，空出来的主机去取前面没人取的
+  void _releaseHeld() {
+    final held = _slices
+        .where((e) => e.fetch != null && _track._isHeld(e.position))
+        .toList();
+    if (held.isEmpty) return;
+    held.forEach(_release);
+    _assign();
+  }
+
+  /// 不再取 [slice]，已经收到的留着
+  void _release(_Slice slice) {
+    final fetch = slice.fetch;
+    if (fetch == null) return;
+    _track._record(fetch, isCompleted: false);
+    fetch.cancel();
+    slice.fetch = null;
   }
 
   void _stop() {
@@ -861,16 +1293,19 @@ class _Segment {
 
   /// 给空闲的主机派活：前 [_permits] 片里没人取的，或者取得慢、应该接手的
   void _assign() {
+    if (!isCompleted && _track._isHeld(position)) close();
     if (!_isClosed && !_track._session.stale) {
       bool isIdle(Uri host) => _slices.every((e) => e.fetch?.url != host);
       final idle = _track._ranked(isFirst: _isFirst).where(isIdle).toList();
       for (int i = 0; i < idle.length; i++) {
-        for (final slice in _slices.where((e) => !e.isDone).take(_permits)) {
+        for (final slice
+            in _slices
+                .where((e) => !e.isDone && !_track._isHeld(e.position))
+                .take(_permits)) {
           final fetch = slice.fetch;
           if (fetch != null) {
             if (!_track._canTakeOver(idle[i], fetch)) continue;
-            _track._record(fetch, isCompleted: false);
-            fetch.cancel();
+            _release(slice);
             // 被接手的去取后面的
             idle.add(fetch.url);
           }

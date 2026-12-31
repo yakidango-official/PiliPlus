@@ -63,7 +63,7 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:get/get.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
 import 'package:material_ui/material_ui.dart' hide showBottomSheet;
-import 'package:media_kit/media_kit.dart' show NativePlayer;
+import 'package:media_kit/media_kit.dart' show NativePlayer, Playlist;
 
 class HeaderControl extends StatefulWidget {
   const HeaderControl({
@@ -474,10 +474,7 @@ class HeaderControlState extends State<HeaderControl>
                                     player.state.tracks.video.length <= 2) {
                                   videoDetailCtr.playerInit();
                                 } else {
-                                  player.setProperty(
-                                    'file-local-options/vid',
-                                    onlyPlayAudio ? 'auto' : 'no',
-                                  );
+                                  plPlayerController.updateVideoTrack();
                                 }
                               },
                               text: " 听视频 ",
@@ -669,7 +666,8 @@ class HeaderControlState extends State<HeaderControl>
       context: context,
       builder: (context) {
         final state = player.state;
-        final media = CdnSource.restoreUrls(state.playlist.toString());
+        // 播放中换过画质、音质时，[PlayerState.playlist] 还是打开时的
+        final media = CdnSource.restoreUrls('${Playlist(player.current)}');
         final colorScheme = ColorScheme.of(context);
         return AlertDialog(
           title: const Text('播放信息'),
@@ -822,9 +820,7 @@ class HeaderControlState extends State<HeaderControl>
                         videoDetailCtr
                           ..plPlayerController.cacheVideoQa = newQa.code
                           ..currentVideoQa.value = newQa
-                          ..updatePlayer();
-
-                        SmartDialog.showToast("画质已变为：${newQa.desc}");
+                          ..updatePlayer("画质已变为：${newQa.desc}");
 
                         // update
                         if (!plPlayerController.tempPlayerConf) {
@@ -902,9 +898,7 @@ class HeaderControlState extends State<HeaderControl>
                         videoDetailCtr
                           ..plPlayerController.cacheAudioQa = newQa.code
                           ..currentAudioQa = newQa
-                          ..updatePlayer();
-
-                        SmartDialog.showToast("音质已变为：${newQa.desc}");
+                          ..updatePlayer("音质已变为：${newQa.desc}");
 
                         // update
                         if (!plPlayerController.tempPlayerConf) {
@@ -990,8 +984,7 @@ class HeaderControlState extends State<HeaderControl>
                               Get.back();
                               videoDetailCtr
                                 ..currentDecodeFormats = format
-                                ..updatePlayer();
-                              SmartDialog.showToast("解码已变为：${format.name}");
+                                ..updatePlayer("解码已变为：${format.name}");
                             },
                             contentPadding: const .symmetric(horizontal: 20),
                             title: Text(format.description),

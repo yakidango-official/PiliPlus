@@ -126,3 +126,49 @@ Uint8List randomBytes(int length, [int seed = 1]) {
     List.generate(length, (_) => random.nextInt(256), growable: false),
   );
 }
+
+/// 假的 DASH 文件，开头有索引，内容从 start 开始，一共 [segments] 段，每段 [segmentSize] 字节、
+/// [seconds] 秒
+({Uint8List data, int start}) dashFile({
+  required int segments,
+  required int segmentSize,
+  double seconds = 5,
+  int startTime = 0,
+  int version = 0,
+  int seed = 1,
+}) {
+  const timescale = 16000;
+  final builder = BytesBuilder();
+  void add(int bytes, int value) {
+    final data = ByteData(8)..setUint64(0, value);
+    builder.add(Uint8List.sublistView(data, 8 - bytes));
+  }
+
+  void addBox(String type, int size) {
+    add(4, size);
+    builder.add(type.codeUnits);
+  }
+
+  addBox('ftyp', 32);
+  builder.add(Uint8List(24));
+  addBox('moov', 900);
+  builder.add(Uint8List(892));
+  final timeBytes = version == 0 ? 4 : 8;
+  addBox('sidx', 24 + timeBytes * 2 + segments * 12);
+  add(1, version);
+  add(3, 0);
+  add(4, 1); // 哪一路
+  add(4, timescale);
+  add(timeBytes, startTime);
+  add(timeBytes, 0); // 隔多少字节开始
+  add(2, 0);
+  add(2, segments);
+  for (int i = 0; i < segments; i++) {
+    add(4, segmentSize);
+    add(4, (seconds * timescale).round());
+    add(4, 0x90000000);
+  }
+  final start = builder.length;
+  builder.add(randomBytes(segments * segmentSize, seed));
+  return (data: builder.takeBytes(), start: start);
+}

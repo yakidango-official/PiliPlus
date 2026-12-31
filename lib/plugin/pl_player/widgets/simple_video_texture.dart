@@ -28,6 +28,10 @@ class SimpleVideoState extends State<SimpleVideo> {
       widget.controller.player.state.width > 0 &&
       widget.controller.player.state.height > 0;
 
+  /// 播放中画面大小变了时，Android 上 [VideoController.rect] 会先变成空的，等调整好才给出新的。
+  /// 期间沿用之前的，不然会黑一下
+  Rect? _rect;
+
   late final StreamSubscription<(int, int)> _subscription;
 
   @override
@@ -65,8 +69,12 @@ class SimpleVideoState extends State<SimpleVideo> {
       listenable: Listenable.merge([ctr.id, ctr.rect]),
       builder: (context, _) {
         final id = ctr.id.value;
-        final rect = ctr.rect.value;
-        if (id != null && rect != null && _visible) {
+        if (!_visible) {
+          _rect = null;
+        } else if (ctr.rect.value case final rect? when !rect.isEmpty) {
+          _rect = rect;
+        }
+        if (_rect case final rect? when id != null) {
           return SizedBox(
             width: widget.aspectRatio == null
                 ? rect.width / _devicePixelRatio

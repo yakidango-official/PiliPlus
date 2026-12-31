@@ -380,6 +380,13 @@ abstract class BaseItem {
     codecid = json['codecid'];
   }
 
+  /// 文件开头的索引到哪里为止，用列表随带的地址时没有
+  int? get indexEnd {
+    // 如 940-1087
+    final range = segmentBase?['index_range'] ?? segmentBase?['indexRange'];
+    return range is String ? int.parse(range.split('-').last) + 1 : null;
+  }
+
   Iterable<String> get playUrls sync* {
     if (baseUrl?.isNotEmpty == true) yield baseUrl!;
     if (backupUrl?.isNotEmpty == true) yield* backupUrl!;

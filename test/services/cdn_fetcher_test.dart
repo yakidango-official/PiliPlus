@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:PiliPlus/services/cdn_source/cdn_fetcher.dart';
+import 'package:PiliPlus/services/cdn_source/segment_index.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_cdn.dart';
@@ -20,6 +21,9 @@ class _Reader extends CdnReader {
 
   final _builder = BytesBuilder(copy: false);
   bool isEnded = false;
+
+  /// 还没取走的字节数
+  int get available => _builder.length;
 
   Uint8List takeBytes() => _builder.takeBytes();
 
@@ -51,6 +55,9 @@ class _PausedReader extends _Reader {
   Future<void> flush() => _resumed.future;
 }
 
+Duration _seconds(double seconds) =>
+    Duration(milliseconds: (seconds * 1000).round());
+
 /// 网页、App 的地址要求的请求头
 const _web = ('ua', 'https://www.bilibili.com');
 const _app = ('app', null);
@@ -61,6 +68,7 @@ CdnTrack _track(
   int bitrate = 0,
   bool isAudio = false,
   bool race = false,
+  int? indexEnd,
   (String, String?) headers = _web,
 }) => CdnTrack(
   urls,
@@ -69,6 +77,7 @@ CdnTrack _track(
   bitrate: bitrate,
   isAudio: isAudio,
   race: race,
+  indexEnd: indexEnd,
 );
 
 void main() {
@@ -96,7 +105,7 @@ void main() {
   late CdnFetcher fetcher;
 
   /// 重新请求 playurl 的结果和次数
-  late FutureOr<List<CdnTrack>?> Function() onRenew;
+  late FutureOr<List<CdnTrack?>?> Function() onRenew;
   late int renewCount;
 
   /// 实际在用的地址
@@ -204,8 +213,9 @@ void main() {
     });
 
     test('网速相对码率低时，一段取 7 秒', () async {
-      // 约为码率的 4 倍
-      a.rate = 11 * 1024;
+      // 带宽够高，这台主机不到码率的 4 倍
+      await warmUp(c);
+      a.rate = 9 * 1024;
       expect(await play(open([a.url], bitrate: lowBitrate)), data);
       expect(a.requests, [
         (0, firstEnd),
@@ -623,7 +633,7 @@ void main() {
 
     test('各路流的开头一起取，打开后接着用，不重复取', () async {
       openBoth([a.url], [b.url]);
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0, 1]);
       await Future<void>.delayed(wait);
       expect(a.requests, [(0, firstEnd)]);
       expect(b.requests, [(0, 1024 * 1024)]);
@@ -645,7 +655,7 @@ void main() {
     test('还在取时打开，收到多少交多少', () async {
       a.rate = 50 * 1024;
       openBoth([a.url], [b.url]);
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0, 1]);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       final reader = _Reader();
       final serving = fetcher.openTrack(0, 0)!(reader, 0);
@@ -661,7 +671,7 @@ void main() {
     test('接着用选好的主机，失败的不再试', () async {
       a.status = HttpStatus.forbidden;
       openBoth([a.url, b.url], [c.url], race: false);
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0, 1]);
       await Future<void>.delayed(wait);
       expect(await play(fetcher.openTrack(0, 0)!), data);
       expect(a.requests, hasLength(1));
@@ -672,7 +682,7 @@ void main() {
     test('都取不到时，由播放器重新请求 playurl', () async {
       a.status = HttpStatus.forbidden;
       openBoth([a.url], [c.url]);
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0, 1]);
       await Future<void>.delayed(wait);
       expect(renewCount, 0);
       onRenew = () => [
@@ -686,7 +696,7 @@ void main() {
 
     test('分段的 FLV/MP4 不提前取', () async {
       open([a.url], race: false);
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0]);
       await Future<void>.delayed(wait);
       expect(a.requests, isEmpty);
     });
@@ -697,7 +707,7 @@ void main() {
       ]);
       await Future<void>.delayed(wait);
       openBoth([b.url], [c.url]);
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0, 1]);
       await Future<void>.delayed(wait);
       expect(b.requests, isEmpty);
       expect(c.requests, hasLength(1));
@@ -709,7 +719,7 @@ void main() {
     test('重新打开时，再一起取', () async {
       openBoth([a.url], [b.url]);
       for (int i = 0; i < 2; i++) {
-        fetcher.prepare(0);
+        fetcher.prepare(0, const [0, 1]);
         expect(
           await play(fetcher.openTrack(0, 0)!, 0, 10),
           data.sublist(0, 10),
@@ -727,12 +737,12 @@ void main() {
       a.rate = 20 * 1024;
       b.rate = 20 * 1024;
       openBoth([a.url], [b.url]);
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0, 1]);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect((a.active, b.active), (1, 1));
       fetcher
         ..close(0)
-        ..prepare(0);
+        ..prepare(0, const [0, 1]);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect((a.active, b.active), (0, 0));
       expect(a.requests, hasLength(1));
@@ -746,7 +756,7 @@ void main() {
         _track([c.url]),
         _track([b.url]),
       ];
-      fetcher.prepare(0);
+      fetcher.prepare(0, const [0, 1]);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       fetcher.onNetworkChanged();
       expect(await play(fetcher.openTrack(0, 0)!), data);
@@ -1008,6 +1018,621 @@ void main() {
       fetcher.open(0, [audio(c)]);
       expect(await play(fetcher.openTrack(0, 0)!), data);
       expect(c.requests.first.$1, 1024 * 1024);
+    });
+  });
+
+  group('播放中换画质', () {
+    const videoSegment = 100000;
+    const audioSegment = 60000;
+    final video = dashFile(segments: 20, segmentSize: videoSegment, seed: 2);
+    final audio = dashFile(
+      segments: 20,
+      segmentSize: audioSegment,
+      seconds: 5.013,
+      seed: 3,
+    );
+    const head = (0, 64 * 1024);
+
+    /// 从第 [from] 段的开头到 [to] 秒
+    (int, int) range(Uint8List data, int from, double to) {
+      final index = SegmentIndex.parse(data)!;
+      return (index.offsets[from], index.offsetAt(_seconds(to)));
+    }
+
+    (int, int) videoRange(int from, double to) => range(video.data, from, to);
+    (int, int) audioRange(int from, double to) => range(audio.data, from, to);
+
+    late FakeCdn v;
+    late FakeCdn s;
+
+    // 正在播 a 的画面和 s 的声音，要换成 v
+    setUp(() async {
+      v = await FakeCdn.start(video.data);
+      s = await FakeCdn.start(audio.data);
+      addTearDown(() {
+        // 不再取，否则会一直重试
+        fetcher
+          ..close(0)
+          ..close(1);
+        return Future.wait([v.stop(), s.stop()]);
+      });
+      await warmUp(a);
+      fetcher
+        ..open(0, [
+          _track([a.url]),
+          _track([s.url], isAudio: true),
+        ])
+        ..add(0, _track([v.url]));
+    });
+
+    /// 返回毫秒
+    Future<int?> prepareSwitch(
+      double position, {
+      int index = 2,
+      double rate = 1,
+      double taken = 0,
+      bool atOnce = false,
+    }) async => (await fetcher.prepareSwitch(
+      0,
+      index,
+      audio: 1,
+      position: _seconds(position),
+      rate: rate,
+      taken: _seconds(taken),
+      atOnce: atOnce,
+    ))?.inMilliseconds;
+
+    Future<void> until(bool Function() isTrue) async {
+      while (!isTrue()) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    /// 等要用的部分都取好：画面和声音各请求了两次，都发完、收完了
+    Future<void> untilLoaded() async {
+      await until(() => v.requests.length == 2 && s.requests.length == 2);
+      await until(() => v.active == 0 && s.active == 0);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+
+    /// 读 [from, to)
+    Future<Uint8List> read(int index, int from, int to) async {
+      final reader = _Reader(length: to - from);
+      await fetcher.openTrack(0, index)!(reader, from);
+      return Uint8List.sublistView(reader.takeBytes(), 0, to - from);
+    }
+
+    test('在一秒以后的下一段的开头换，先取那一段和那时的声音', () async {
+      expect(await prepareSwitch(3), 5000);
+      await untilLoaded();
+      expect(v.requests, [head, videoRange(1, 10)]);
+      expect(s.requests, [head, audioRange(0, 10)]);
+      expect(a.requests, isEmpty);
+    });
+
+    test('不到一秒就是下一段时，在再下一段换', () async {
+      expect(await prepareSwitch(4.5), 10000);
+      await untilLoaded();
+      expect(v.requests, [head, videoRange(2, 15)]);
+      expect(s.requests, [head, audioRange(1, 15)]);
+    });
+
+    test('解码器、滤镜提前读得多时，多取一段', () async {
+      expect(await prepareSwitch(3, taken: 2.5), 5000);
+      await untilLoaded();
+      expect(v.requests, [head, videoRange(1, 15)]);
+      expect(s.requests, [head, audioRange(0, 15)]);
+    });
+
+    test('取索引的时间也算在内', () async {
+      v.latency = const Duration(milliseconds: 200);
+      expect(await prepareSwitch(3.85), 10000);
+    });
+
+    test('倍速越高，一秒里播过的越多，够播几秒的也越多', () async {
+      expect(await prepareSwitch(8.5), 10000);
+      v.requests.clear();
+      s.requests.clear();
+      expect(await prepareSwitch(8.5, rate: 2), 15000);
+      await until(() => v.requests.isNotEmpty && s.requests.isNotEmpty);
+      expect(v.requests, [videoRange(3, 25)]);
+      expect(s.requests.last.$2, audioRange(0, 25).$2);
+    });
+
+    test('播到那里才换时，给播放器的文件从那一段开始', () async {
+      final start = await prepareSwitch(3);
+      fetcher.onSwitch(0, 2, start: Duration(milliseconds: start!));
+      await untilLoaded();
+      v.requests.clear();
+      final (from, to) = videoRange(1, 10);
+      final file = [
+        ...SegmentIndex.parse(video.data)!.headFrom(1),
+        ...video.data.sublist(from),
+      ];
+      final serve = fetcher.openTrack(0, 2)!;
+      final reader = _Reader();
+      await serve(reader, 0);
+      expect(reader.takeBytes(), file);
+      expect(reader.size, file.length);
+      // 开头和取好的不用再请求
+      expect(v.requests.first.$1, to);
+
+      // 播放器在里面跳转
+      for (final position in [10, 100, 1000, 500000, file.length - 10]) {
+        final to = min(position + 1000, file.length);
+        final reader = _Reader(length: to - position, size: file.length);
+        await serve(reader, position);
+        expect(
+          reader.takeBytes().sublist(0, to - position),
+          file.sublist(position, to),
+        );
+        expect(reader.size, file.length);
+      }
+
+      // 重新打开时是完整的
+      expect(await read(2, 0, 1000), video.data.sublist(0, 1000));
+    });
+
+    test('还没播到那里就要马上换时，给播放器的文件是完整的', () async {
+      expect(await prepareSwitch(3), 5000);
+      final preparing = prepareSwitch(4.5, atOnce: true);
+      fetcher.onSwitch(0, 2);
+      expect(await read(2, 0, 1000), video.data.sublist(0, 1000));
+      await preparing;
+    });
+
+    test('到了那里还没取完时，播放器边取边读，不重复取', () async {
+      // 要取的约需 1 秒，声音更慢
+      v
+        ..rate = 1000
+        ..rateFrom = video.start + videoSegment;
+      s
+        ..rate = 1000
+        ..rateFrom = 64 * 1024;
+      expect(await prepareSwitch(3), 5000);
+      fetcher.onSwitch(0, 2, start: const Duration(seconds: 5));
+      final (from, to) = videoRange(1, 10);
+      final headLength = video.start - 12;
+      final serve = fetcher.openTrack(0, 2)!;
+      final reader = _Reader(length: headLength + to - from);
+      final serving = serve(reader, 0);
+      await until(() => reader.available > headLength + 10000);
+      expect(v.active, 1);
+      expect(reader.available, lessThan(headLength + to - from));
+      final (audioFrom, audioTo) = audioRange(0, 10);
+      expect(
+        await read(1, audioFrom, audioTo),
+        audio.data.sublist(audioFrom, audioTo),
+      );
+      await serving;
+      expect(
+        Uint8List.sublistView(reader.takeBytes(), headLength),
+        video.data.sublist(from, to),
+      );
+      expect(v.requests, [head, (from, to)]);
+      expect(s.requests, [head, (audioFrom, audioTo)]);
+    });
+
+    test('播完之前来不及换时不取', () async {
+      expect(await prepareSwitch(97), 100000);
+      expect(v.requests, [head]);
+    });
+
+    test('换过去时不用再请求，读完取好的才接着取', () async {
+      await prepareSwitch(3);
+      await untilLoaded();
+      v.requests.clear();
+      s.requests.clear();
+      expect(await read(2, 0, 1000), video.data.sublist(0, 1000));
+      final (from, to) = videoRange(1, 10);
+      expect(await read(2, from, to), video.data.sublist(from, to));
+      final (audioFrom, audioTo) = audioRange(0, 10);
+      expect(
+        await read(1, audioFrom + 100, audioTo),
+        audio.data.sublist(audioFrom + 100, audioTo),
+      );
+      expect(v.requests, isEmpty);
+      expect(s.requests, isEmpty);
+
+      expect(
+        await read(2, to - 10, to + 10),
+        video.data.sublist(to - 10, to + 10),
+      );
+      expect(v.requests.single.$1, to);
+    });
+
+    test('一次读取里接连用上取好的几段', () async {
+      await prepareSwitch(0.5, atOnce: true);
+      v.requests.clear();
+      expect(await read(2, 0, 200000), video.data.sublist(0, 200000));
+      expect(v.requests.single.$1, videoRange(0, 5).$2);
+    });
+
+    test('没读完就跳转时，再读还用取好的', () async {
+      await prepareSwitch(3);
+      await untilLoaded();
+      v.requests.clear();
+      final (from, _) = videoRange(1, 10);
+      final reader = _PausedReader();
+      final serving = fetcher.openTrack(0, 2)!(reader, from);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      reader.close();
+      await serving;
+      for (int i = 0; i < 2; i++) {
+        expect(
+          await read(2, from, from + 1000),
+          video.data.sublist(from, from + 1000),
+        );
+      }
+      expect(v.requests, isEmpty);
+    });
+
+    test('换之前正在读的声音不受影响', () async {
+      final reader = _PausedReader();
+      fetcher.openTrack(0, 1)!(reader, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      s.requests.clear();
+      await prepareSwitch(3);
+      reader.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(reader.takeBytes(), audio.data);
+      expect(
+        s.requests,
+        unorderedEquals([
+          head,
+          audioRange(0, 10),
+          (1024 * 1024, audio.data.length),
+        ]),
+      );
+
+      // 取好的留着给换的时候用
+      s.requests.clear();
+      final (from, to) = audioRange(0, 10);
+      expect(await read(1, from, to), audio.data.sublist(from, to));
+      expect(s.requests, isEmpty);
+    });
+
+    test('还在取时换了音轨，不影响画面', () async {
+      fetcher.add(0, _track([s.url], isAudio: true));
+      final start = prepareSwitch(3);
+      expect(await read(3, 0, 1000), audio.data.sublist(0, 1000));
+      fetcher.onSwitched(0, 3);
+      expect(await start, 5000);
+      await until(() => v.requests.length == 2);
+      v.requests.clear();
+      final (from, to) = videoRange(1, 10);
+      expect(await read(2, from, to), video.data.sublist(from, to));
+      expect(v.requests, isEmpty);
+    });
+
+    /// 正在播的画面也是分段的，每段 200 KB，取一段约 0.5 秒。从第 [from] 段开始读
+    Future<(FakeCdn, Uint8List, _Reader, int)> playOld(int from) async {
+      final file = dashFile(segments: 20, segmentSize: 200000, seed: 4);
+      final old = await FakeCdn.start(file.data);
+      addTearDown(old.stop);
+      old.rate = 4 * 1024;
+      fetcher.add(0, _track([old.url]));
+      final reader = _Reader();
+      final position = file.start + from * 200000;
+      unawaited(fetcher.openTrack(0, 3)!(reader, position));
+      addTearDown(reader.close);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      return (old, file.data, reader, position);
+    }
+
+    test('正在播的画面已经取过了换的位置时，不再往后取，不换了才从断点接着取', () async {
+      final (old, data, reader, position) = await playOld(4);
+      expect(await prepareSwitch(3), 5000);
+      await until(() => old.active == 0);
+      final read = reader.takeBytes();
+      expect(read, data.sublist(position, position + read.length));
+      expect(old.requests, [(position, position + 1024 * 1024), head]);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(old.active, 0);
+      expect(reader.takeBytes(), isEmpty);
+
+      final cancelled = prepareSwitch(3, index: 0, atOnce: true);
+      final next = position + read.length;
+      await until(() => reader.available > 0);
+      expect(old.requests.last.$1, next);
+      final more = reader.takeBytes();
+      expect(more, data.sublist(next, next + more.length));
+      await cancelled;
+    });
+
+    test('正在播的画面还没取到换的位置时，取完那时读到的一段才停', () async {
+      final (old, data, reader, position) = await playOld(0);
+      expect(await prepareSwitch(3), 5000);
+      expect(old.active, greaterThan(0));
+      await until(() => old.active == 0);
+      final read = reader.takeBytes();
+      // 到 10 秒是 400 KB。每 100 毫秒看一次取到了哪里
+      expect(read.length, inInclusiveRange(400000, 520000));
+      expect(read, data.sublist(position, position + read.length));
+    });
+
+    for (final fails in [false, true]) {
+      test('正在播的画面由两台主机分着取时，换的位置以后的那一片不再取'
+          '${fails ? '，空出来的主机接着取前面失败的' : ''}', () async {
+        // 每段 1 MB
+        const size = 1000000;
+        final file = dashFile(segments: 20, segmentSize: size, seed: 4);
+        final hosts = [
+          for (int i = 0; i < 2; i++) await FakeCdn.start(file.data),
+        ];
+        addTearDown(() => Future.wait(hosts.map((e) => e.stop())));
+        int active() => hosts[0].active + hosts[1].active;
+        void limit(int rate) {
+          for (final host in hosts) {
+            host.rate = rate;
+          }
+        }
+
+        // 从 3.25 秒开始读，开头的 4.5 秒由一台取，速度约为码率的 6 倍
+        limit(14 * 1024);
+        fetcher.add(
+          0,
+          _track(
+            [for (final host in hosts) host.url],
+            bitrate: size * 8 ~/ 5,
+            race: true,
+            indexEnd: file.start,
+          ),
+        );
+        final reader = _Reader();
+        final position = file.start + size * 13 ~/ 20;
+        unawaited(fetcher.openTrack(0, 3)!(reader, position));
+        addTearDown(reader.close);
+        await until(() => reader.available >= size * 9 ~/ 10);
+        // 慢于码率后分成两片，后一片从 10 秒开始
+        limit(1024);
+        final end = file.start + size * 2;
+        bool isLater(FakeCdn host) => host.requests.last.$1 >= end;
+        await until(() => active() == 2 && hosts.any(isLater));
+        if (fails) {
+          hosts.firstWhere((e) => !isLater(e))
+            ..status = HttpStatus.internalServerError
+            ..disconnect();
+          await until(() => active() == 1);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+
+        expect(await prepareSwitch(3), 5000);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        expect(active(), 1);
+        limit(12 * 1024);
+        await until(() => active() == 0);
+        final read = reader.takeBytes();
+        expect(position + read.length, inInclusiveRange(end, end + 200000));
+        expect(read, file.data.sublist(position, position + read.length));
+        List<(int, int)> requests() => [
+          for (final host in hosts) ...host.requests,
+        ];
+        final sent = requests();
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(requests(), sent);
+
+        final cancelled = prepareSwitch(3, index: 0, atOnce: true);
+        final next = position + read.length;
+        await until(() => reader.available > 0);
+        expect(requests().map((e) => e.$1), contains(next));
+        final more = reader.takeBytes();
+        expect(more, file.data.sublist(next, next + more.length));
+        await cancelled;
+      });
+    }
+
+    test('正在换时，之前的画面不再取，等着；换好后才结束。声音照常', () async {
+      a.rate = 10 * 1024;
+      final reader = _Reader();
+      final serving = fetcher.openTrack(0, 0)!(reader, 0);
+      await prepareSwitch(3);
+      expect(a.active, greaterThan(0));
+      expect(reader.isEnded, isFalse);
+      fetcher.onSwitch(0, 2);
+      await until(() => a.active == 0);
+      reader.takeBytes();
+      // 播放器为了清理，可能还会选回之前的
+      final other = _Reader();
+      final servingOther = fetcher.openTrack(0, 0)!(other, 100);
+      expect(await read(1, 0, 10), audio.data.sublist(0, 10));
+      expect(await read(2, 0, 10), video.data.sublist(0, 10));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(reader.available + other.available, 0);
+      expect(reader.isEnded || other.isEnded, isFalse);
+      reader.close();
+      await serving;
+
+      fetcher.onSwitched(0, 2);
+      await servingOther;
+      expect(other.isEnded, isTrue);
+      final last = _Reader();
+      await fetcher.openTrack(0, 0)!(last, 0);
+      expect(last.isEnded, isTrue);
+      expect(a.requests, [(0, 1024 * 1024), head]);
+      expect(await read(1, 0, 10), audio.data.sublist(0, 10));
+      expect(await read(2, 0, 10), video.data.sublist(0, 10));
+    });
+
+    test('还没换好就又要换成别的时，后来的不受影响', () async {
+      final reader = _Reader();
+      final serving = fetcher.openTrack(0, 0)!(reader, 0);
+      await prepareSwitch(3);
+      fetcher
+        ..onSwitch(0, 2)
+        ..add(0, _track([v.url]));
+      expect(await prepareSwitch(3, index: 3), 5000);
+      fetcher.onSwitched(0, 2);
+      await serving;
+      expect(reader.isEnded, isTrue);
+      expect(await read(3, 0, 10), video.data.sublist(0, 10));
+
+      fetcher
+        ..onSwitch(0, 3)
+        ..onSwitched(0, 3);
+      final other = _Reader();
+      await fetcher.openTrack(0, 2)!(other, 0);
+      expect(other.isEnded, isTrue);
+      expect(other.available, 0);
+      expect(await read(3, 0, 10), video.data.sublist(0, 10));
+    });
+
+    test('又换成别的、关闭时放弃', () async {
+      final cancels = <String, void Function()>{
+        '又换成别的': () => fetcher
+          ..add(0, _track([a.url]))
+          ..prepareSwitch(0, 3, position: Duration.zero, rate: 1),
+        '关闭': () => fetcher.close(0),
+      };
+      for (final MapEntry(key: name, value: cancel) in cancels.entries) {
+        // 开头还没取到
+        v
+          ..latency = const Duration(milliseconds: 200)
+          ..requests.clear();
+        final preparing = prepareSwitch(3);
+        await until(() => v.requests.isNotEmpty);
+        cancel();
+        expect(await preparing, isNull, reason: name);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        expect(v.active, 0, reason: name);
+        expect(v.requests, [head], reason: name);
+      }
+    });
+
+    test('知道在哪里换以后也能放弃', () async {
+      v
+        ..rate = 1024
+        ..rateFrom = 64 * 1024;
+      expect(await prepareSwitch(3), 5000);
+      await until(() => v.requests.length == 2 && v.active == 1);
+      fetcher.close(0);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(v.active, 0);
+      expect(v.requests, hasLength(2));
+    });
+
+    test('马上就换时只取画面，播放器边取边读，不重复取', () async {
+      v
+        ..latency = const Duration(milliseconds: 100)
+        // 取一段约 100 毫秒
+        ..rate = 10 * 1024;
+      final clock = Stopwatch()..start();
+      unawaited(prepareSwitch(8, atOnce: true));
+      fetcher.onSwitch(0, 2);
+      expect(await read(2, 0, 1000), video.data.sublist(0, 1000));
+      final (from, to) = videoRange(1, 15);
+      expect(
+        await read(2, from, from + 1000),
+        video.data.sublist(from, from + 1000),
+      );
+      expect(clock.elapsedMilliseconds, lessThan(350));
+      expect(v.requests, [head, (from, to)]);
+      expect(s.requests, isEmpty);
+      expect(await read(2, from, to), video.data.sublist(from, to));
+    });
+
+    test('还在取时跳走，剩下的不再取', () async {
+      v.rate = 1024;
+      unawaited(prepareSwitch(8, atOnce: true));
+      final reader = _Reader();
+      final serving = fetcher.openTrack(0, 2)!(reader, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(v.active, 1);
+      expect(reader.takeBytes(), isNotEmpty);
+      reader.close();
+      await serving;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // 接着取那一段画面
+      final (from, to) = videoRange(1, 15);
+      expect(v.requests, [head, (from, to)]);
+      expect(
+        await read(2, from, from + 1000),
+        video.data.sublist(from, from + 1000),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(v.active, 0);
+    });
+
+    test('还没取好就要马上换时，取过的接着用', () async {
+      // 要取的约需 500 毫秒
+      v
+        ..rate = 2 * 1024
+        ..rateFrom = 64 * 1024;
+      expect(await prepareSwitch(3), 5000);
+      await until(() => v.requests.length == 2);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      unawaited(prepareSwitch(7.5, atOnce: true));
+      expect(await read(2, 0, 1000), video.data.sublist(0, 1000));
+      final (from, to) = videoRange(1, 15);
+      expect(await read(2, from, to), video.data.sublist(from, to));
+      expect(v.requests, hasLength(3));
+      expect(v.requests.take(2), [head, videoRange(1, 10)]);
+      final (next, end) = v.requests.last;
+      expect(next, inExclusiveRange(from + 5000, videoRange(1, 10).$2));
+      expect(end, to);
+      expect(s.requests.where((e) => e == head), hasLength(1));
+    });
+
+    test('知道索引多长时，文件开头只取那么多，之后不用再取', () async {
+      fetcher
+        ..add(0, _track([v.url], indexEnd: video.start))
+        ..add(0, _track([v.url], indexEnd: video.start));
+      expect(await prepareSwitch(3, index: 3), 5000);
+      await untilLoaded();
+      expect(v.requests, [(0, video.start + 8 * 1024), videoRange(1, 10)]);
+      expect(s.requests, [head, audioRange(0, 10)]);
+      s.requests.clear();
+      expect(await prepareSwitch(8, index: 4), 10000);
+      // 上一次取好的接着用
+      await until(() => s.requests.isNotEmpty);
+      expect(s.requests, [(audioRange(0, 10).$2, audioRange(0, 15).$2)]);
+    });
+
+    test('没有索引时马上换，取到的开头也用上', () async {
+      fetcher.add(0, _track([b.url]));
+      expect(await prepareSwitch(3, index: 3), 0);
+      expect(b.requests, [head]);
+      expect(await read(3, 0, 1000), data.sublist(0, 1000));
+      expect(b.requests, [head]);
+    });
+
+    test('声音没有索引时只提前取画面，声音的开头也只取一次', () async {
+      fetcher
+        ..open(1, [
+          _track([a.url]),
+          _track([b.url], isAudio: true),
+        ])
+        ..add(1, _track([v.url]));
+      final start = await fetcher.prepareSwitch(
+        1,
+        2,
+        audio: 1,
+        position: _seconds(3),
+        rate: 1,
+      );
+      expect(start, _seconds(5));
+      await until(() => v.requests.length == 2);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(v.requests, [head, videoRange(1, 10)]);
+      expect(b.requests, [head]);
+    });
+
+    test('地址过期时重新请求 playurl，没有给出的几路不变', () async {
+      v.status = HttpStatus.forbidden;
+      final other = await FakeCdn.start(video.data);
+      addTearDown(other.stop);
+      onRenew = () => [
+        null,
+        null,
+        _track([other.url]),
+      ];
+      expect(await prepareSwitch(3), 5000);
+      expect(renewCount, 1);
+      await until(
+        () => other.requests.length == 2 && s.requests.length == 2,
+      );
+      expect(other.requests, [head, videoRange(1, 10)]);
+      expect(s.requests, [head, audioRange(0, 10)]);
     });
   });
 

@@ -16,7 +16,18 @@ class NetworkSource extends DataSource {
   NetworkSource({
     required super.videoSource,
     required super.audioSource,
+    this.videos,
   });
+
+  /// 播放中可以换成的画面，[videoSource] 是其中之一，见 [PlPlayerController.switchVideo]
+  final List<String>? videos;
+
+  NetworkSource copyWith({String? videoSource, String? audioSource}) =>
+      NetworkSource(
+        videoSource: videoSource ?? this.videoSource,
+        audioSource: audioSource ?? this.audioSource,
+        videos: videos,
+      );
 }
 
 class FileSource extends DataSource {
