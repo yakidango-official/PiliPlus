@@ -7,6 +7,7 @@ import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/video_utils.dart' show playerOptions;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:get/get_rx/get_rx.dart';
 import 'package:material_ui/material_ui.dart';
@@ -45,6 +46,7 @@ class MpvConvertWebp {
       _mpv,
       _onEvent,
       options: {
+        ...playerOptions,
         'idle': 'once',
         'o': outFile,
         'start': start.toStringAsFixed(3),

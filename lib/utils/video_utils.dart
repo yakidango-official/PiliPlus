@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
@@ -16,6 +18,14 @@ import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
   if (grpc) return const (Constants.userAgentApp, null);
   return const (BrowserUa.pc, HttpString.baseUrl);
 }
+
+/// 创建播放器时都要的选项。
+///
+/// Android 的 libmpv 没有证书库，不能检查网站的证书。mpv 0.42 起默认要检查，
+/// 不关掉时 https 的地址都打不开
+final playerOptions = <String, String>{
+  if (Platform.isAndroid) 'tls-verify': 'no',
+};
 
 abstract final class VideoUtils {
   static CDNService cdnService = Pref.defaultCDNService;

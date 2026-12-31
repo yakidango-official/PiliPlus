@@ -55,6 +55,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_utils.dart' show playerOptions;
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -949,6 +950,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<Player> _initPlayer() async {
     assert(_videoPlayerController == null);
     final opt = {
+      ...playerOptions,
       'video-sync': Pref.videoSync,
       if (Platform.isAndroid) ...{
         'ao': Pref.audioOutput,

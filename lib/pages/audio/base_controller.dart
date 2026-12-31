@@ -14,7 +14,8 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:PiliPlus/utils/video_utils.dart' show playerHeaders;
+import 'package:PiliPlus/utils/video_utils.dart'
+    show playerHeaders, playerOptions;
 import 'package:flutter/widgets.dart'
     show AnimationController, TickerProvider, BuildContext;
 import 'package:get/get.dart';
@@ -217,6 +218,7 @@ mixin BaseAudioController<T>
     player = await Player.create(
       configuration: PlayerConfiguration(
         options: {
+          ...playerOptions,
           'volume': PlatformUtils.isDesktop
               ? (desktopVolume.value * 100).toString()
               : Pref.playerVolume.toString(),
