@@ -1075,9 +1075,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final Map<String, String> extras = {
       if (dataSource is FileSource)
         'cache': 'no'
-      else if (isLive)
-        ...liveBuffer
-      else ...{
+      else if (isLive) ...{
+        ...liveBuffer,
+        // 播完就是断流了，会重新打开。播放器播完时默认还会暂停，暂停的通知往往先到，
+        // 会被当成用户暂停的，重新打开后就停着
+        'keep-open-pause': 'no',
+      } else ...{
         ...buffer,
         if (_isBufferedBySource) ...{
           'cache-secs': _cacheSecs,
