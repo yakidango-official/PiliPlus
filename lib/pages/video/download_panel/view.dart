@@ -70,9 +70,11 @@ class _DownloadPanelState extends State<DownloadPanel> {
 
   late final cidSet = widget.cidSet;
   bool _audioOnly = false;
-  // 默认的跳过设备不支持的，仍可手动选
+  // 默认的跳过设备不支持的和 HDR 的，仍可手动选
   VideoQuality _quality = VideoQuality.values.firstWhere(
-    (e) => e.code <= Pref.defaultVideoQa && VideoSupport.canPlay(e.code),
+    (e) =>
+        e.code <= Pref.defaultVideoQa &&
+        VideoSupport.canSelect(e.code, Pref.defaultVideoQa),
   );
   AudioQuality _audioQuality = AudioQuality.fromCode(Pref.defaultAudioQa);
 

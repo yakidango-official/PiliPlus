@@ -113,13 +113,30 @@ void main() {
     expect(Pref.preferCodecsCellular, [VideoDecodeFormatType.AVC]);
   });
 
-  test('自动选时跳过屏幕不支持的杜比视界、HDR', () {
+  test('自动选时跳过杜比视界、HDR，除非设置的就是它们', () {
+    for (final device in [null, full, hdr4K]) {
+      VideoSupport.device = device;
+      expect(select(dolby), (120, device == null ? avc : hevc));
+    }
+    expect(select(dolby, quality: 125), (125, hevc));
+    // 播放不了 8K 时也一样
+    expect(
+      select(const {
+        127: [hevc],
+        ...dolby,
+      }),
+      (120, hevc),
+    );
+  });
+
+  test('设置的就是杜比视界、HDR 时，跳过屏幕不支持的', () {
     VideoSupport.device = full;
-    expect(select(dolby), (126, hevc));
+    expect(select(dolby, quality: 126), (126, hevc));
+    expect(select(dolby, quality: 129), (126, hevc));
     VideoSupport.device = hdr4K;
-    expect(select(dolby), (125, hevc));
+    expect(select(dolby, quality: 126), (125, hevc));
     VideoSupport.device = hdr4K & ~64;
-    expect(select(dolby), (120, hevc));
+    expect(select(dolby, quality: 126), (120, hevc));
   });
 
   test('自动选时跳过解码器不支持的 8K、4K', () {
@@ -180,12 +197,13 @@ void main() {
   });
 
   test('没有判断、关了硬解时不跳过', () async {
-    expect(select(dolby), (126, hevc));
+    expect(select(dolby, quality: 126), (126, hevc));
     VideoSupport.device = avcOnly;
     await GStorage.setting.put(SettingBoxKey.enableHA, false);
-    expect(select(dolby), (126, hevc));
+    expect(select(dolby, quality: 126), (126, hevc));
+    expect(select(eightK).$1, 127);
     expect(Pref.preferCodecs.first, VideoDecodeFormatType.AVC);
-    expect(VideoSupport.fnval, 4048);
+    expect(VideoSupport.fnval(126), 4048);
   });
 
   test('播放中最大会换成多大的画面：能播放的里面，不超过 4K 的', () {
@@ -238,15 +256,18 @@ void main() {
     expect(data.maxSize, (1920, 1080));
   });
 
-  test('列表随带的地址按设备能播放的要', () {
-    expect(VideoSupport.fnval, 4048);
+  test('列表随带的地址按自动选的要', () {
+    expect(VideoSupport.fnval(126), 4048);
+    expect(VideoSupport.fnval(127), 4048 & ~(64 | 512));
     VideoSupport.device = hdr4K;
-    expect(VideoSupport.fnval, 468);
+    expect(VideoSupport.fnval(125), 468);
+    expect(VideoSupport.fnval(127), 404);
+    expect(VideoSupport.fnval(80), 404);
   });
 
   // 列表列出视频的所有画质，不管设备能不能播放
-  test('列表随带的地址是设备能播放的最高画质时可以用', () {
-    List<(int, int?)>? used(Map<int, List<int>> included, {int max = 127}) {
+  test('列表随带的地址是自动选的最高画质时可以用', () {
+    List<(int, int?)>? used(Map<int, List<int>> included, {int max = 126}) {
       final data = playUrl(included)
         ..supportFormats = [
           for (final e in [127, 126, 125, 120, 116, 80, 64])
@@ -266,8 +287,11 @@ void main() {
     };
     VideoSupport.device = full;
     expect(used(two), isNull);
+    expect(used(two, max: 127), isNull);
+    expect(used(two, max: 120), hasLength(4));
     VideoSupport.device = hdr4K;
     expect(used(two), isNull);
+    expect(used(two, max: 127), hasLength(4));
     VideoSupport.device = hdr4K & ~64;
     expect(used(two), hasLength(4));
     VideoSupport.device = hevc1080;

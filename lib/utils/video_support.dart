@@ -54,8 +54,15 @@ abstract final class VideoSupport {
   /// 关了硬解时与硬件解码器无关，也不判断
   static int? get _current => device != null && Pref.enableHA ? device : null;
 
-  /// 请求时要的格式，没有判断时是全部
-  static int get fnval => _current ?? 4048;
+  /// 设置的画质为 [limit] 时要请求的格式，没有判断时是全部
+  static int fnval(int limit) =>
+      (_current ?? 4048) & ~(isHdr(limit) ? 0 : _hdr | _dolbyVision);
+
+  /// 包括杜比视界
+  static bool isHdr(int quality) => switch (_formats[quality]) {
+    _hdr || _dolbyVision => true,
+    _ => false,
+  };
 
   static bool get hasHevcDecoder => (_current ?? 0) & _hevc != 0;
 
@@ -65,6 +72,11 @@ abstract final class VideoSupport {
       !Platform.isAndroid ||
       !Pref.enableHA ||
       AndroidHelper.canResizeHevc(width, height);
+
+  /// 设置的画质为 [limit] 时，能不能自动选画质为 [quality]、编码为 [codecid] 的流。
+  /// HDR 的会转成普通的画面显示，不比 4K 好，所以只在设置的就是 HDR 时选
+  static bool canSelect(int quality, int limit, [int? codecid]) =>
+      (!isHdr(quality) || isHdr(limit)) && canPlay(quality, codecid);
 
   /// 能不能播放画质为 [quality]、编码为 [codecid] 的流
   static bool canPlay(int quality, [int? codecid]) {

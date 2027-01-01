@@ -216,9 +216,9 @@ abstract final class VideoUtils {
   ) {
     assert(videoList.isNotEmpty);
 
-    // 播放不了的留给用户手动选
+    // 播放不了的、HDR 的留给用户手动选
     final playable = videoList
-        .where((e) => VideoSupport.canPlay(e.id, e.codecid))
+        .where((e) => VideoSupport.canSelect(e.id, preferQuality, e.codecid))
         .toList();
     if (playable.isNotEmpty && playable.length < videoList.length) {
       videoList = playable;

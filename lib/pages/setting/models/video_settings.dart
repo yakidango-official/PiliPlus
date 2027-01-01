@@ -13,6 +13,7 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
@@ -192,7 +193,11 @@ List<SettingsModel> get videoSettings => [
 
 String _videoQaDesc(int code) {
   final desc = '当前画质：${VideoQuality.fromCode(code).desc}';
-  return PlatformUtils.isMobile ? '$desc，设备不支持的会自动跳过，仍可手动选择' : desc;
+  final skipped = [
+    if (PlatformUtils.isMobile) '设备不支持的',
+    if (code > VideoQuality.hdr.code && !VideoSupport.isHdr(code)) 'HDR、杜比视界',
+  ];
+  return skipped.isEmpty ? desc : '$desc，${skipped.join('和')}会自动跳过，仍可手动选择';
 }
 
 Future<void> _showCDNDialog(BuildContext context, VoidCallback setState) async {

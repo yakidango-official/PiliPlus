@@ -157,11 +157,12 @@ abstract final class VideoHttp {
     final isCellular =
         (PlatformUtils.isMobile || Platform.isLinux) &&
         !await ConnectivityUtils.isWiFi;
+    final quality =
+        PlPlayerController.instance?.cacheVideoQa ??
+        (isCellular ? Pref.defaultVideoQaCellular : Pref.defaultVideoQa);
     return {
-      'qn':
-          PlPlayerController.instance?.cacheVideoQa ??
-          (isCellular ? Pref.defaultVideoQaCellular : Pref.defaultVideoQa),
-      'fnval': VideoSupport.fnval,
+      'qn': quality,
+      'fnval': VideoSupport.fnval(quality),
       'fnver': 0,
       'fourk': 1,
       'force_host': 2,
