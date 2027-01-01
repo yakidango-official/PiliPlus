@@ -9,6 +9,7 @@ void main(List<String> args) async {
       sourcePath: [packageRoot.resolve('android/app/src/main/java')],
       classes: [
         'com.example.piliplus.AndroidHelper',
+        'com.example.piliplus.VideoLayer',
         'java.lang.Runnable',
       ],
       androidSdk: AndroidSdk(

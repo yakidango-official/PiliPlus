@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:PiliPlus/plugin/pl_player/utils/hdr_layer.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/hdr_hole.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -11,11 +13,15 @@ class SimpleVideo extends StatefulWidget {
   final double? aspectRatio;
   final FilterQuality filterQuality;
 
+  /// 画面可能在界面下面单独的一层，见 [HdrLayer]
+  final bool hasHole;
+
   const SimpleVideo({
     super.key,
     required this.controller,
     this.aspectRatio,
     this.filterQuality = FilterQuality.low,
+    this.hasHole = false,
   });
 
   @override
@@ -80,7 +86,14 @@ class SimpleVideoState extends State<SimpleVideo> {
                 ? rect.width / _devicePixelRatio
                 : rect.height / _devicePixelRatio * widget.aspectRatio!,
             height: rect.height / _devicePixelRatio,
-            child: Texture(textureId: id, filterQuality: widget.filterQuality),
+            // 输出到那一层时，纹理是透明的。互换时盖住它，到换成的画面出来为止
+            child: Stack(
+              fit: .expand,
+              children: [
+                if (widget.hasHole) const HdrHole(HdrLayer.moveTo),
+                Texture(textureId: id, filterQuality: widget.filterQuality),
+              ],
+            ),
           );
         }
         return const SizedBox();

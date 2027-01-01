@@ -29,6 +29,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
+import 'package:PiliPlus/plugin/pl_player/utils/hdr_layer.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/player_properties.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/screenshot_layout.dart';
 import 'package:PiliPlus/services/cdn_source/cdn_source.dart';
@@ -90,12 +91,14 @@ typedef PrepareVideoSwitch = Future<CdnSwitch?> Function({
 /// 播放中换成的画面，见 [PlPlayerController.switchVideo]
 class _VideoSwitch {
   _VideoSwitch({
+    required this.isHdr,
     required this.prepare,
     required this.onSwitch,
     required this.onSwitched,
     required this.restart,
   });
 
+  final bool isHdr;
   final PrepareVideoSwitch prepare;
   final void Function(Duration start) onSwitch;
   final VoidCallback onSwitched;
@@ -115,7 +118,7 @@ class _VideoSwitch {
 }
 
 /// media_kit 在 Android 上看到画面的大小变了，就把画布也改成那么大，正在画的一帧会错位。
-/// 画布已经由 [PlPlayerController._resizeSurface] 定好大小时，不让它改
+/// 画布已经由 [PlPlayerController._resizeSurface] 定好大小，或者画面在 [HdrLayer] 上时，不让它改
 class _VideoConfiguration extends VideoControllerConfiguration {
   const _VideoConfiguration(
     this._hasSurface, {
@@ -809,6 +812,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     double speed = 1.0,
     int? width,
     int? height,
+    bool isHdr = false,
     // 打开的画面的大小，和播放中最大会换成多大的
     (int, int)? videoSize,
     (int, int)? maxVideoSize,
@@ -860,6 +864,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         return;
       }
       _surface = _surfaceFor(videoSize, maxVideoSize);
+      // 只听声音时不打开画面
+      _isHdr = isHdr && !onlyPlayAudio.value;
+      _hasLayerFailed = false;
+      _texture = null;
+      _selecting = null;
+      if (_isHdr && _canUseLayer) {
+        _hdrLayer!.show(width ?? 0, height ?? 0);
+      } else {
+        _hdrLayer?.hide();
+      }
       // 打开后就会通知取到了哪里
       buffered.value = seekTo?.inSeconds ?? 0;
       // 配置Player 音轨、字幕等等
@@ -918,6 +932,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       superResolutionType.value = type;
       if (isAnim && !tempPlayerConf) {
         setting.put(SettingBoxKey.superResolutionType, type.index);
+      }
+      if (_output != null && type != .disable) {
+        SmartDialog.showToast('HDR 画面由屏幕直接显示，超分辨率不起作用');
       }
     }
     pp ??= _videoPlayerController!;
@@ -983,7 +1000,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _videoController = await VideoController.create(
       player,
       configuration: _VideoConfiguration(
-        () => _surface != null,
+        () => _surface != null || _output != null,
         enableHardwareAcceleration: hwdec != null,
         androidAttachSurfaceAfterVideoParameters: false,
         hwdec: hwdec,
@@ -993,6 +1010,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (Platform.isAndroid) {
       // Avoid sizing the surface using mpv's idle window between media loads.
       player.setProperty('force-window', 'no');
+    }
+
+    if (_hdrLayer != null) {
+      player.onLoadHooks
+        // 之前的已经关了，media_kit 接着会换一个纹理
+        ..insert(0, () async => _texture = _output = null)
+        ..add(() async => _initOutput(player));
     }
 
     player.setMediaHeader(userAgent: BrowserUa.pc, referer: HttpString.baseUrl);
@@ -1149,6 +1173,103 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     ),
   };
 
+  /// HDR 画面单独用的一层。设备不支持，或者解码后要先复制出来时没有
+  late final HdrLayer? _hdrLayer =
+      HdrLayer.isSupported && !RegExp('^(no|[^,]*-copy)(,|\$)').hasMatch(hwdec!)
+      ? HdrLayer()
+      : null;
+
+  /// 有 [HdrLayer]，界面上画面的位置要留空
+  bool get hasHdrLayer => _hdrLayer?.isShown.value ?? false;
+
+  /// 现在的画面是不是 HDR
+  bool _isHdr = false;
+
+  /// 现在的画面不能直接输出到 [_hdrLayer]
+  bool _hasLayerFailed = false;
+
+  /// 单独的一层由系统显示，不能翻转
+  bool get _canUseLayer =>
+      _hdrLayer != null && !_hasLayerFailed && !flipX.value && !flipY.value;
+
+  /// 画面应该直接输出到的画布。为 null 时先转成普通的，输出到 [_texture]
+  Surface? get _hdrSurface =>
+      _isHdr && _canUseLayer ? _hdrLayer!.surface : null;
+
+  /// media_kit 的纹理，mpv 的 wid 用。正在打开时为 null，打开后才能换输出
+  String? _texture;
+
+  /// 正输出到的画布，为 null 时是 [_texture]
+  Surface? _output;
+
+  /// 正在打开，media_kit 刚把输出设成了它的纹理
+  void _initOutput(NativePlayer player) {
+    if (_videoPlayerController != player) return;
+    _texture = player.getProperty('wid');
+    _hdrLayer!.release();
+    if (_hdrSurface != null) {
+      _setOutput(_hdrSurface, player.setOption);
+      _properties!.observe('vid');
+    }
+    _updateLayer();
+  }
+
+  /// 之后新建的输出用 [surface]，为 null 时用 [_texture]
+  void _setOutput(
+    Surface? surface,
+    void Function(String name, String value) set,
+  ) {
+    _output = surface;
+    if (surface == null) {
+      if (_surface case (final width, final height)) {
+        set('android-surface-size', '${width}x$height');
+      }
+      set('wid', _texture!);
+      set('vo', 'gpu,');
+      return;
+    }
+    set('wid', surface.wid);
+    set('vo', 'mediacodec_embed');
+    _hdrLayer!.whenDrawn(() {
+      // 纹理盖在它上面，还留着之前的画面
+      if (_texture != null && identical(_output, surface)) {
+        HdrLayer.clear(_texture!);
+      }
+    });
+  }
+
+  /// 要用 [HdrLayer] 时先建好，不再用时去掉
+  void _updateLayer() {
+    if (_canUseLayer && (_isHdr || _videoSwitch?.isHdr == true)) {
+      _hdrLayer!.prepare(width ?? 0, height ?? 0);
+    } else if (_output == null) {
+      _hdrLayer?.leave();
+    }
+  }
+
+  /// 画面能不能用 [HdrLayer] 变了以后调用
+  Future<void> _updateOutput() async {
+    if (_output != null && _surface == null) {
+      // 打开时不知道画面多大，现在知道了
+      final PlayerState(:width, :height) = _videoPlayerController!.state;
+      if (width > 0) {
+        _surface = (width, height);
+        await _resizeSurface();
+      }
+    }
+    if (_texture == null) return;
+    _updateLayer();
+    if (!identical(_output, _hdrSurface)) updateVideoTrack();
+  }
+
+  /// 现在的画面
+  Future<ui.Image?> screenshot() async {
+    final player = _videoPlayerController;
+    if (player == null || _output == null) return player?.screenshot();
+    final PlayerState(:width, :height) = player.state;
+    return width == 0 ? null : _hdrLayer!.capture(width, height);
+  }
+
   /// 打开 [videoTrack] 这路画面用的 mpv 选项
   Map<String, String> get _videoOptions => {
     'vid': videoTrack,
@@ -1265,6 +1386,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     String video, {
     required int width,
     required int height,
+    required bool isHdr,
     required PrepareVideoSwitch prepare,
     required void Function(Duration start) onSwitch,
     required VoidCallback onSwitched,
@@ -1280,11 +1402,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     this.height = height;
     _updateSource(videoSource: video);
     final pending = _videoSwitch = _VideoSwitch(
+      isHdr: isHdr,
       prepare: prepare,
       onSwitch: onSwitch,
       onSwitched: onSwitched,
       restart: restart,
     );
+    _updateLayer();
     if (willSeek) return pending.done;
     if (onlyPlayAudio.value || !_isAdvancing) {
       _switchVideoAt(currentPosition!);
@@ -1372,8 +1496,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 换成 [videoTrack]
   void _applyVideoSwitch({bool willSeek = false}) {
-    _selectVideo(switched: _videoSwitch, willSeek: willSeek);
+    final switched = _videoSwitch;
     _finishVideoSwitch(true);
+    _selectVideo(switched: switched, willSeek: willSeek);
   }
 
   /// 打开 [videoTrack] 这路画面，只听声音时关掉。[switched] 不为 null 时刚换成它
@@ -1388,7 +1513,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // 上一次选好之前的不再有用
     _properties!
       ..unobserve('demuxer-cache-time')
-      ..unobserve('total-avsync-change');
+      ..unobserve('total-avsync-change')
+      ..unobserve('vid');
     Future<void> set(String name, String value) =>
         player.command(['set', name, value]);
     Future<void> select(String track) => set('file-local-options/vid', track);
@@ -1402,21 +1528,29 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final needsCleanup = _needsCleanup;
     final old = _selectedTrack!;
     final track = _selectedTrack = onlyPlayAudio.value ? 'no' : videoTrack;
+    final surface = _hdrSurface;
+    final changesOutput =
+        _texture != null && track != 'no' && !identical(_output, surface);
     // 正常播放时，mpv 会从当前位置往回 1 秒的地方开始重新读，声音不停。停着、像下面那样接连选时，
     // 它可能刚定位完、还没读到数据，就不会为换成的画面重新定位，而是从它的开头、上次读到的地方读起，
-    // 所以要在原地跳转一次。它从当前位置才开始有时，从开头读正好
+    // 所以要在原地跳转一次。它从当前位置才开始有时，从开头读正好。
+    //
+    // 只换输出时也跳转。声音不停的话，要从前面的关键帧解码到声音播到的位置才有画面，
+    // 解码器不比播放快多少时，要等好几秒。跳转时声音等着画面，用不到的帧也不解，一两秒就好
     final startsHere = switched != null && switched.start! > .zero;
     final needsSeek =
         track != 'no' &&
         !willSeek &&
-        (!isAdvancing || !startsHere && (needsCleanup || !hasRead));
+        (!isAdvancing ||
+            !startsHere && (changesOutput || needsCleanup || !hasRead));
 
-    if (switched != null && Platform.isAndroid) {
+    if (changesOutput || switched != null && Platform.isAndroid) {
       // 下面会让输出重画，解码器这时关掉的话要白等 100 ms，先连输出一起关掉
       select('no');
     } else if (needsCleanup) {
       select(_openedTrack!);
     }
+    if (changesOutput) _setOutput(surface, set);
     // 跳转后声音和画面一起重新开始，不会差
     _followAudio(
       track == 'no' ||
@@ -1448,17 +1582,26 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (_selecting != selecting) return;
       _properties?.observe('demuxer-cache-time');
       if (_syncTimer != null) _properties?.observe('total-avsync-change');
+      if (_output != null) _properties?.observe('vid');
+      _hdrLayer?.release();
+      _updateLayer();
     });
   }
 
-  /// 改了 [onlyPlayAudio] 后调用。正要换成别的画面时直接换
+  /// 改了 [onlyPlayAudio]、要换输出时调用。正要换成别的画面时直接换
   void updateVideoTrack() {
     if (!_switchVideoAt(currentPosition!)) _selectVideo();
   }
 
   void _finishVideoSwitch(bool isSwitched) {
-    _videoSwitch?.finish(isSwitched);
-    _videoSwitch = null;
+    if (_videoSwitch case final pending?) {
+      if (isSwitched) {
+        _isHdr = pending.isHdr;
+        _hasLayerFailed = false;
+      }
+      pending.finish(isSwitched);
+      _videoSwitch = null;
+    }
   }
 
   /// 播放器打开的列表里有没有 [video]，见 [NetworkSource.videos]
@@ -1587,7 +1730,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   PlayerProperties? _properties;
 
   void _onPropertiesChanged() {
-    if (_isAdvancing) {
+    if (_texture != null &&
+        _output != null &&
+        _selectedTrack != 'no' &&
+        _properties!['vid'] == 'no') {
+      // 出错后播放器关掉了画面，转成普通的再播
+      _hasLayerFailed = true;
+      _updateOutput();
+    } else if (_isAdvancing) {
       if (isBuffering.value && !_videoPlayerController!.state.buffering) {
         isBuffering.value = false;
         _updatePlaybackState();
@@ -1607,6 +1757,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ..observe('paused-for-cache');
     final stream = player.stream;
     _subscriptions = [
+      if (_hdrLayer != null) ...[
+        flipX.listen((_) => _updateOutput()),
+        flipY.listen((_) => _updateOutput()),
+      ],
+
       /// playing
       stream.playing.listen((bool playing) {
         if (playing) {
@@ -2357,7 +2512,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (kDebugMode) {
       debugPrint('dispose player');
     }
-    _videoPlayerController?.dispose();
+    _isHdr = false;
+    _texture = null;
+    _selecting = null;
+    _hdrLayer?.hide();
+    if (_output != null) {
+      // 下面停下来时不会等画面关掉，所以先关掉，才能放开它的画布
+      _videoPlayerController!.command(
+        const ['set', 'file-local-options/vid', 'no'],
+      );
+    }
+    Future.value(_videoPlayerController?.dispose()).whenComplete(
+      () => _hdrLayer?.release(),
+    );
     _videoPlayerController = null;
     _videoController = null;
     _instance = null;
@@ -2439,7 +2606,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_screenshotState > 0) return;
     _screenshotState = 1;
     SmartDialog.showToast('截图中');
-    final image = await videoPlayerController?.screenshot();
+    final image = await screenshot();
     if (image != null) {
       SmartDialog.showToast('点击弹窗或按 Enter 保存截图');
       await showDialog(

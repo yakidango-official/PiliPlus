@@ -24,6 +24,9 @@ class MainActivity : AudioServiceActivity() {
             window.attributes.layoutInDisplayCutoutMode =
                 LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            VideoLayer.attach(this)
+        }
     }
 
     override fun onUserLeaveHint() {

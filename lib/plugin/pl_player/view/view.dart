@@ -2059,6 +2059,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                   child: simpleVideo(
                     controller: plPlayerController.videoController!,
                     aspectRatio: videoFit.aspectRatio,
+                    hasHole: plPlayerController.hasHdrLayer,
                   ),
                 ),
               );

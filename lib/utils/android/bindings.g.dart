@@ -993,3 +993,349 @@ final class $AndroidHelper$ToDart$Type$
   @core$_.override
   String get signature => r'Lcom/example/piliplus/AndroidHelper$ToDart;';
 }
+
+/// from: `com.example.piliplus.VideoLayer`
+extension type VideoLayer._(jni$_.JObject _$this) implements jni$_.JObject {
+  static final _class = jni$_.JClass.forName(
+    r'com/example/piliplus/VideoLayer',
+  );
+
+  /// The type which includes information such as the signature of this class.
+  static const jni$_.JType<VideoLayer> type = $VideoLayer$Type$();
+  static final _id_show = _class.staticMethodId(
+    r'show',
+    r'(JII)Lcom/example/piliplus/VideoLayer;',
+  );
+
+  static final _show =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JniResult Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+                jni$_.VarArgs<(jni$_.Int64, jni$_.Int32, jni$_.Int32)>,
+              )
+            >
+          >('globalEnv_CallStaticObjectMethod')
+          .asFunction<
+            jni$_.JniResult Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+              core$_.int,
+              core$_.int,
+              core$_.int,
+            )
+          >();
+
+  /// from: `static public com.example.piliplus.VideoLayer show(long engineId, int width, int height)`
+  /// The returned object must be released after use, by calling the [release] method.
+  static VideoLayer? show(
+    core$_.int engineId,
+    core$_.int width,
+    core$_.int height,
+  ) {
+    final _$$classRef = _class.reference;
+    return _show(
+      _$$classRef.pointer,
+      _id_show.pointer,
+      engineId,
+      width,
+      height,
+    ).object<VideoLayer?>();
+  }
+
+  static final _id_hide = _class.staticMethodId(
+    r'hide',
+    r'()V',
+  );
+
+  static final _hide =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JThrowablePtr Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+              )
+            >
+          >('globalEnv_CallStaticVoidMethod')
+          .asFunction<
+            jni$_.JThrowablePtr Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+            )
+          >();
+
+  /// from: `static public void hide()`
+  static void hide() {
+    final _$$classRef = _class.reference;
+    _hide(_$$classRef.pointer, _id_hide.pointer).check();
+  }
+
+  static final _id_setBounds = _class.staticMethodId(
+    r'setBounds',
+    r'(IIII)V',
+  );
+
+  static final _setBounds =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JThrowablePtr Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+                jni$_.VarArgs<
+                  (jni$_.Int32, jni$_.Int32, jni$_.Int32, jni$_.Int32)
+                >,
+              )
+            >
+          >('globalEnv_CallStaticVoidMethod')
+          .asFunction<
+            jni$_.JThrowablePtr Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+              core$_.int,
+              core$_.int,
+              core$_.int,
+              core$_.int,
+            )
+          >();
+
+  /// from: `static public void setBounds(int left, int top, int right, int bottom)`
+  static void setBounds(
+    core$_.int left,
+    core$_.int top,
+    core$_.int right,
+    core$_.int bottom,
+  ) {
+    final _$$classRef = _class.reference;
+    _setBounds(
+      _$$classRef.pointer,
+      _id_setBounds.pointer,
+      left,
+      top,
+      right,
+      bottom,
+    ).check();
+  }
+
+  static final _id_clear = _class.staticMethodId(
+    r'clear',
+    r'(Landroid/view/Surface;)V',
+  );
+
+  static final _clear =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JThrowablePtr Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+                jni$_.VarArgs<(jni$_.Pointer<jni$_.Void>,)>,
+              )
+            >
+          >('globalEnv_CallStaticVoidMethod')
+          .asFunction<
+            jni$_.JThrowablePtr Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+              jni$_.Pointer<jni$_.Void>,
+            )
+          >();
+
+  /// from: `static public void clear(android.view.Surface surface)`
+  static void clear(
+    Surface surface,
+  ) {
+    final _$$classRef = _class.reference;
+    final _$surface = surface.reference;
+    _clear(_$$classRef.pointer, _id_clear.pointer, _$surface.pointer).check();
+  }
+}
+
+extension VideoLayer$$Methods on VideoLayer {
+  static final _id_surface = VideoLayer._class.instanceFieldId(
+    r'surface',
+    r'Landroid/view/Surface;',
+  );
+
+  /// from: `public final android.view.Surface surface`
+  /// The returned object must be released after use, by calling the [release] method.
+  Surface get surface => _id_surface.get(this, Surface.type) as Surface;
+
+  static final _id_destroy = VideoLayer._class.instanceMethodId(
+    r'destroy',
+    r'()V',
+  );
+
+  static final _destroy =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JThrowablePtr Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+              )
+            >
+          >('globalEnv_CallVoidMethod')
+          .asFunction<
+            jni$_.JThrowablePtr Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+            )
+          >();
+
+  /// from: `public void destroy()`
+  void destroy() {
+    final _$$selfRef = reference;
+    _destroy(_$$selfRef.nonNullPointer, _id_destroy.pointer).check();
+  }
+
+  static final _id_whenDrawn = VideoLayer._class.instanceMethodId(
+    r'whenDrawn',
+    r'(Ljava/lang/Runnable;)V',
+  );
+
+  static final _whenDrawn =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JThrowablePtr Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+                jni$_.VarArgs<(jni$_.Pointer<jni$_.Void>,)>,
+              )
+            >
+          >('globalEnv_CallVoidMethod')
+          .asFunction<
+            jni$_.JThrowablePtr Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+              jni$_.Pointer<jni$_.Void>,
+            )
+          >();
+
+  /// from: `public void whenDrawn(java.lang.Runnable callback)`
+  void whenDrawn(
+    Runnable callback,
+  ) {
+    final _$$selfRef = reference;
+    final _$callback = callback.reference;
+    _whenDrawn(
+      _$$selfRef.nonNullPointer,
+      _id_whenDrawn.pointer,
+      _$callback.pointer,
+    ).check();
+  }
+
+  static final _id_whenCovered = VideoLayer._class.instanceMethodId(
+    r'whenCovered',
+    r'(Ljava/lang/Runnable;)V',
+  );
+
+  static final _whenCovered =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JThrowablePtr Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+                jni$_.VarArgs<(jni$_.Pointer<jni$_.Void>,)>,
+              )
+            >
+          >('globalEnv_CallVoidMethod')
+          .asFunction<
+            jni$_.JThrowablePtr Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+              jni$_.Pointer<jni$_.Void>,
+            )
+          >();
+
+  /// from: `public void whenCovered(java.lang.Runnable callback)`
+  void whenCovered(
+    Runnable callback,
+  ) {
+    final _$$selfRef = reference;
+    final _$callback = callback.reference;
+    _whenCovered(
+      _$$selfRef.nonNullPointer,
+      _id_whenCovered.pointer,
+      _$callback.pointer,
+    ).check();
+  }
+
+  static final _id_capture = VideoLayer._class.instanceMethodId(
+    r'capture',
+    r'(IILjava/nio/ByteBuffer;Ljava/lang/Runnable;)V',
+  );
+
+  static final _capture =
+      jni$_.ProtectedJniExtensions.lookup<
+            jni$_.NativeFunction<
+              jni$_.JThrowablePtr Function(
+                jni$_.Pointer<jni$_.Void>,
+                jni$_.JMethodIDPtr,
+                jni$_.VarArgs<
+                  (
+                    jni$_.Int32,
+                    jni$_.Int32,
+                    jni$_.Pointer<jni$_.Void>,
+                    jni$_.Pointer<jni$_.Void>,
+                  )
+                >,
+              )
+            >
+          >('globalEnv_CallVoidMethod')
+          .asFunction<
+            jni$_.JThrowablePtr Function(
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.JMethodIDPtr,
+              core$_.int,
+              core$_.int,
+              jni$_.Pointer<jni$_.Void>,
+              jni$_.Pointer<jni$_.Void>,
+            )
+          >();
+
+  /// from: `public void capture(int width, int height, java.nio.ByteBuffer buffer, java.lang.Runnable callback)`
+  void capture(
+    core$_.int width,
+    core$_.int height,
+    jni$_.JByteBuffer buffer,
+    Runnable callback,
+  ) {
+    final _$$selfRef = reference;
+    final _$buffer = buffer.reference;
+    final _$callback = callback.reference;
+    _capture(
+      _$$selfRef.nonNullPointer,
+      _id_capture.pointer,
+      width,
+      height,
+      _$buffer.pointer,
+      _$callback.pointer,
+    ).check();
+  }
+}
+
+final class $VideoLayer$Type$ extends jni$_.JType<VideoLayer> {
+  @jni$_.internal
+  const $VideoLayer$Type$();
+
+  @jni$_.internal
+  @core$_.override
+  String get signature => r'Lcom/example/piliplus/VideoLayer;';
+}
+
+/// from: `android.view.Surface`
+///
+/// WARNING: Surface is a stub. To generate bindings for this class, include
+/// android.view.Surface in your config's classes list.
+///
+extension type Surface._(jni$_.JObject _$this) implements jni$_.JObject {
+  static const jni$_.JType<Surface> type = $Surface$Type$();
+}
+
+final class $Surface$Type$ extends jni$_.JType<Surface> {
+  @jni$_.internal
+  const $Surface$Type$();
+
+  @jni$_.internal
+  @core$_.override
+  String get signature => r'Landroid/view/Surface;';
+}

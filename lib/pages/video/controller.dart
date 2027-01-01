@@ -765,6 +765,7 @@ class VideoDetailController extends GetxController
       url,
       width: firstVideo.width!,
       height: firstVideo.height!,
+      isHdr: VideoSupport.isHdr(firstVideo.quality.code),
       prepare: ({required position, required rate, required atOnce}) =>
           session.prepareSwitch(
             url,
@@ -1096,6 +1097,7 @@ class VideoDetailController extends GetxController
       },
       width: firstVideo.width,
       height: firstVideo.height,
+      isHdr: VideoSupport.isHdr(firstVideo.quality.code),
       videoSize: videos == null ? null : data.sizeOf(firstVideo),
       maxVideoSize: videos == null ? null : data.maxSize,
       // 接口给的是普通音轨的响度，不适用于杜比音轨

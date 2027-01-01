@@ -64,6 +64,9 @@ abstract final class VideoSupport {
     _ => false,
   };
 
+  /// 屏幕和解码器能不能显示 HDR
+  static bool get hasHdrScreen => (_current ?? 0) & _hdr != 0;
+
   static bool get hasHevcDecoder => (_current ?? 0) & _hevc != 0;
 
   /// 解码 HEVC 的中途能不能改变画面的大小，最大到 [width]x[height]。
@@ -74,7 +77,8 @@ abstract final class VideoSupport {
       AndroidHelper.canResizeHevc(width, height);
 
   /// 设置的画质为 [limit] 时，能不能自动选画质为 [quality]、编码为 [codecid] 的流。
-  /// HDR 的会转成普通的画面显示，不比 4K 好，所以只在设置的就是 HDR 时选
+  /// HDR 的换了显示方式，亮度也不同，不支持时还会转成普通的画面，不比 4K 好，
+  /// 所以只在设置的就是 HDR 时选
   static bool canSelect(int quality, int limit, [int? codecid]) =>
       (!isHdr(quality) || isHdr(limit)) && canPlay(quality, codecid);
 
