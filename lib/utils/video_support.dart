@@ -1,8 +1,10 @@
 import 'dart:io' show Platform;
 
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/video_range.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/darwin/video_helper.dart';
+import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart'
@@ -67,7 +69,26 @@ abstract final class VideoSupport {
   /// 屏幕和解码器能不能显示 HDR
   static bool get hasHdrScreen => (_current ?? 0) & _hdr != 0;
 
+  /// 屏幕和解码器能不能显示杜比视界
+  static bool get hasDolbyVisionScreen => (_current ?? 0) & _dolbyVision != 0;
+
   static bool get hasHevcDecoder => (_current ?? 0) & _hevc != 0;
+
+  /// 系统从 Android 10 起才能自己建画布
+  @visibleForTesting
+  static bool hasSurfaceControl =
+      Platform.isAndroid && DeviceUtils.sdkInt >= 29;
+
+  /// HDR 的画面能不能由解码器直接输出到屏幕。解码后要先复制出来的不行。
+  /// 不能时由播放器转成普通的
+  static bool get hasHdrOutput =>
+      hasSurfaceControl &&
+      hasHdrScreen &&
+      !RegExp('^(no|[^,]*-copy)(,|\$)').hasMatch(Pref.hardwareDecoding);
+
+  /// 显示出来的颜色对不对。普通的 HDR 在屏幕不支持时由播放器转成普通的画面
+  static bool canShow(VideoRange range) =>
+      range != .dolbyVision5 || hasHdrOutput && hasDolbyVisionScreen;
 
   /// 解码 HEVC 的中途能不能改变画面的大小，最大到 [width]x[height]。
   /// 软件解码、其他平台的都可以

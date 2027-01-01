@@ -2072,7 +2072,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   Future<void> _screenshotWebp() async {
     final videoInfo = videoDetailController.data;
-    final ids = videoInfo.dash!.video!.availableVideoQualities;
+    final ids = {
+      for (final video in videoInfo.dash!.video!)
+        // 转码时从解码器复制出来的颜色不对
+        if (video.range != .dolbyVision5) video.id,
+    };
+    if (ids.isEmpty) return;
     VideoItem video = videoDetailController.findVideoByQa(ids.min);
 
     if (video.playUrls.isEmpty) return;

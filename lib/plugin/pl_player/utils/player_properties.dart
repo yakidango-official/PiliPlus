@@ -1,3 +1,4 @@
+import 'dart:async' show Completer;
 import 'dart:ffi';
 
 import 'package:flutter/foundation.dart' show VoidCallback;
@@ -25,6 +26,7 @@ class PlayerProperties {
     _readEvents,
   );
   final _values = <String, String>{};
+  Completer<void>? _restarted;
   bool _isClosed = false;
 
   /// [name] 现在的值，格式同 [NativePlayer.getProperty]。还没有通知过时为空
@@ -48,6 +50,9 @@ class PlayerProperties {
     _values.remove(name);
   }
 
+  /// 下一次打开、跳转、换输出后有了画面时完成
+  Future<void> get nextRestart => (_restarted ??= Completer<void>()).future;
+
   void _readEvents(Pointer<Void> _) {
     // 关闭之前发出的，可能之后才到
     if (_isClosed) return;
@@ -59,6 +64,9 @@ class PlayerProperties {
           // 同时变化的都读到以后再通知
           if (isChanged) _onChanged();
           return;
+        case mpv_event_id.MPV_EVENT_PLAYBACK_RESTART:
+          _restarted?.complete();
+          _restarted = null;
         case mpv_event_id.MPV_EVENT_PROPERTY_CHANGE:
           final property = event.data.cast<mpv_event_property>().ref;
           _values[property.name

@@ -357,7 +357,7 @@ public final class AndroidHelper {
     }
 
     // 设备能播放的格式，用 playurl 的 fnval 表示：要有硬件解码器，4K 和 8K 看它支持的尺寸，
-    // HDR 和杜比视界还要屏幕支持
+    // HDR 和杜比视界还要屏幕支持。杜比视界要能解 Profile 5，其余的也能当普通的 HDR 解
     public static int fnval() {
         boolean isHdr10 = false;
         boolean isDolbyVision = false;
@@ -388,7 +388,11 @@ public final class AndroidHelper {
                 } else if (type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_AV1)) {
                     fnval |= 2048;
                 } else if (isDolbyVision && type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION)) {
-                    fnval |= 512;
+                    for (MediaCodecInfo.CodecProfileLevel level : codec.getCapabilitiesForType(type).profileLevels) {
+                        if (level.profile == MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheStn) {
+                            fnval |= 512;
+                        }
+                    }
                 }
             }
         }

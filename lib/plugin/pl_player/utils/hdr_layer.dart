@@ -1,11 +1,8 @@
 import 'dart:async' show Completer;
 import 'dart:ffi' show Pointer;
-import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 
 import 'package:PiliPlus/utils/android/bindings.g.dart';
-import 'package:PiliPlus/utils/device_utils.dart';
-import 'package:PiliPlus/utils/video_support.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:jni/jni.dart';
@@ -15,12 +12,6 @@ import 'package:jni/jni.dart';
 /// 画进 Flutter 纹理的画面要先由播放器转成普通的，HDR 也就没有了。
 /// 由解码器直接输出到界面下面单独的一层，屏幕才会按 HDR 显示
 class HdrLayer {
-  /// 系统从 Android 10 起才能自己建画布
-  static bool get isSupported =>
-      Platform.isAndroid &&
-      DeviceUtils.sdkInt >= 29 &&
-      VideoSupport.hasHdrScreen;
-
   /// 有没有这一层。有时，界面上画面的位置要留空，见 [HdrHole]
   final isShown = false.obs;
 

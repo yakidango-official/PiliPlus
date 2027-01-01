@@ -2,6 +2,7 @@ import 'dart:convert' show jsonDecode;
 import 'dart:math' show max, min, pow;
 
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/video_range.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
@@ -211,6 +212,7 @@ class PlayUrlModel {
     dash = json['dash'] != null
         ? Dash.fromJson(json['dash'], supportFormats)
         : null;
+    _hideUnshowable();
     durl = (json['durl'] as List?)?.map<Durl>((e) => Durl.fromJson(e)).toList();
     volume = json['volume'] == null ? null : Volume.fromJson(json['volume']);
     lastPlayTime = json['last_play_time'];
@@ -242,6 +244,18 @@ class PlayUrlModel {
     } catch (_) {
       if (kDebugMode) rethrow;
     }
+  }
+
+  /// 显示不了的画质不列出来。只留下名字的话，会当成要大会员才能看的
+  void _hideUnshowable() {
+    bool canShow(VideoItem video) => VideoSupport.canShow(video.range);
+    final videos = dash?.video;
+    if (videos == null || !videos.any(canShow)) return;
+    final hidden = videos.availableVideoQualities;
+    videos.retainWhere(canShow);
+    hidden.removeAll(videos.availableVideoQualities);
+    acceptQuality?.removeWhere(hidden.contains);
+    supportFormats?.removeWhere((e) => hidden.contains(e.quality));
   }
 }
 
@@ -449,6 +463,12 @@ class VideoItem extends BaseItem {
     : super.fromJson(json) {
     quality = VideoQuality.fromFormat(json['id'], formats);
   }
+
+  VideoRange get range => codecs?.startsWith('dvh1.05') == true
+      ? .dolbyVision5
+      : VideoSupport.isHdr(quality.code)
+      ? .hdr
+      : .sdr;
 }
 
 class AudioItem extends BaseItem {

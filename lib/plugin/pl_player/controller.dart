@@ -12,6 +12,7 @@ import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/audio_normalization.dart';
 import 'package:PiliPlus/models/common/super_resolution_type.dart';
+import 'package:PiliPlus/models/common/video/video_range.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/user/danmaku_rule.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
@@ -56,6 +57,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_support.dart';
 import 'package:PiliPlus/utils/video_utils.dart' show playerOptions;
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
@@ -91,14 +93,14 @@ typedef PrepareVideoSwitch = Future<CdnSwitch?> Function({
 /// 播放中换成的画面，见 [PlPlayerController.switchVideo]
 class _VideoSwitch {
   _VideoSwitch({
-    required this.isHdr,
+    required this.range,
     required this.prepare,
     required this.onSwitch,
     required this.onSwitched,
     required this.restart,
   });
 
-  final bool isHdr;
+  final VideoRange range;
   final PrepareVideoSwitch prepare;
   final void Function(Duration start) onSwitch;
   final VoidCallback onSwitched;
@@ -812,7 +814,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     double speed = 1.0,
     int? width,
     int? height,
-    bool isHdr = false,
+    VideoRange range = .sdr,
     // 打开的画面的大小，和播放中最大会换成多大的
     (int, int)? videoSize,
     (int, int)? maxVideoSize,
@@ -865,11 +867,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
       _surface = _surfaceFor(videoSize, maxVideoSize);
       // 只听声音时不打开画面
-      _isHdr = isHdr && !onlyPlayAudio.value;
+      _range = onlyPlayAudio.value ? .sdr : range;
       _hasLayerFailed = false;
       _texture = null;
       _selecting = null;
-      if (_isHdr && _canUseLayer) {
+      if (_range.isHdr && _canUseLayer) {
         _hdrLayer!.show(width ?? 0, height ?? 0);
       } else {
         _hdrLayer?.hide();
@@ -1173,28 +1175,34 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     ),
   };
 
-  /// HDR 画面单独用的一层。设备不支持，或者解码后要先复制出来时没有
-  late final HdrLayer? _hdrLayer =
-      HdrLayer.isSupported && !RegExp('^(no|[^,]*-copy)(,|\$)').hasMatch(hwdec!)
+  /// HDR 画面单独用的一层，不能直接输出时没有
+  late final HdrLayer? _hdrLayer = VideoSupport.hasHdrOutput
       ? HdrLayer()
       : null;
 
   /// 有 [HdrLayer]，界面上画面的位置要留空
   bool get hasHdrLayer => _hdrLayer?.isShown.value ?? false;
 
-  /// 现在的画面是不是 HDR
-  bool _isHdr = false;
+  /// 现在的画面，只听声音时为 [VideoRange.sdr]
+  VideoRange _range = .sdr;
 
   /// 现在的画面不能直接输出到 [_hdrLayer]
   bool _hasLayerFailed = false;
 
+  /// 正在截图，要先转成普通的，见 [screenshot]
+  bool _isCapturing = false;
+
   /// 单独的一层由系统显示，不能翻转
   bool get _canUseLayer =>
-      _hdrLayer != null && !_hasLayerFailed && !flipX.value && !flipY.value;
+      _hdrLayer != null &&
+      !_hasLayerFailed &&
+      !_isCapturing &&
+      !flipX.value &&
+      !flipY.value;
 
   /// 画面应该直接输出到的画布。为 null 时先转成普通的，输出到 [_texture]
   Surface? get _hdrSurface =>
-      _isHdr && _canUseLayer ? _hdrLayer!.surface : null;
+      _range.isHdr && _canUseLayer ? _hdrLayer!.surface : null;
 
   /// media_kit 的纹理，mpv 的 wid 用。正在打开时为 null，打开后才能换输出
   String? _texture;
@@ -1210,9 +1218,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_hdrSurface != null) {
       _setOutput(_hdrSurface, player.setOption);
       _properties!.observe('vid');
+    } else {
+      _setDolbyVision(false, player.setOption);
     }
     _updateLayer();
   }
+
+  /// 直接输出到屏幕时 [value] 为 true，屏幕支持杜比视界的话解码器原样输出。
+  /// 否则当普通的 HDR 解，其中 Profile 5 不能这样解，由解码器转成普通的画面
+  static void _setDolbyVision(
+    bool value,
+    void Function(String name, String value) set,
+  ) => set(
+    'vd-lavc-o',
+    value && VideoSupport.hasDolbyVisionScreen ? 'dolby_vision=1' : '',
+  );
 
   /// 之后新建的输出用 [surface]，为 null 时用 [_texture]
   void _setOutput(
@@ -1220,6 +1240,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     void Function(String name, String value) set,
   ) {
     _output = surface;
+    _setDolbyVision(surface != null, set);
     if (surface == null) {
       if (_surface case (final width, final height)) {
         set('android-surface-size', '${width}x$height');
@@ -1240,7 +1261,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 要用 [HdrLayer] 时先建好，不再用时去掉
   void _updateLayer() {
-    if (_canUseLayer && (_isHdr || _videoSwitch?.isHdr == true)) {
+    if (_canUseLayer && (_range.isHdr || _videoSwitch?.range.isHdr == true)) {
       _hdrLayer!.prepare(width ?? 0, height ?? 0);
     } else if (_output == null) {
       _hdrLayer?.leave();
@@ -1267,7 +1288,23 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final player = _videoPlayerController;
     if (player == null || _output == null) return player?.screenshot();
     final PlayerState(:width, :height) = player.state;
-    return width == 0 ? null : _hdrLayer!.capture(width, height);
+    if (width == 0) return null;
+    // 离线的只有播放器知道
+    if (_range != .dolbyVision5 && _properties![_dolbyVisionProfile] != '5') {
+      return _hdrLayer!.capture(width, height);
+    }
+
+    // 解码器给屏幕的没有转换过，取来的颜色不对，先换成转换过的输出
+    _isCapturing = true;
+    try {
+      await _updateOutput();
+      await _selecting;
+      await _properties?.nextRestart;
+      return await _videoPlayerController?.screenshot();
+    } finally {
+      _isCapturing = false;
+      _updateOutput();
+    }
   }
 
   /// 打开 [videoTrack] 这路画面用的 mpv 选项
@@ -1386,7 +1423,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     String video, {
     required int width,
     required int height,
-    required bool isHdr,
+    required VideoRange range,
     required PrepareVideoSwitch prepare,
     required void Function(Duration start) onSwitch,
     required VoidCallback onSwitched,
@@ -1402,7 +1439,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     this.height = height;
     _updateSource(videoSource: video);
     final pending = _videoSwitch = _VideoSwitch(
-      isHdr: isHdr,
+      range: range,
       prepare: prepare,
       onSwitch: onSwitch,
       onSwitched: onSwitched,
@@ -1596,7 +1633,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _finishVideoSwitch(bool isSwitched) {
     if (_videoSwitch case final pending?) {
       if (isSwitched) {
-        _isHdr = pending.isHdr;
+        _range = pending.range;
         _hasLayerFailed = false;
       }
       pending.finish(isSwitched);
@@ -1729,6 +1766,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// media_kit 没有转发，或者合并成了别的状态的属性
   PlayerProperties? _properties;
 
+  /// 播放中才打开的画面没有
+  static const _dolbyVisionProfile =
+      'current-tracks/video/dolby-vision-profile';
+
   void _onPropertiesChanged() {
     if (_texture != null &&
         _output != null &&
@@ -1755,6 +1796,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ..observe('core-idle')
       ..observe('seeking')
       ..observe('paused-for-cache');
+    if (_hdrLayer != null) _properties!.observe(_dolbyVisionProfile);
     final stream = player.stream;
     _subscriptions = [
       if (_hdrLayer != null) ...[
@@ -2512,7 +2554,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (kDebugMode) {
       debugPrint('dispose player');
     }
-    _isHdr = false;
+    _range = .sdr;
     _texture = null;
     _selecting = null;
     _hdrLayer?.hide();

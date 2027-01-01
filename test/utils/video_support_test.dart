@@ -31,6 +31,7 @@ void main() {
 
   tearDown(() async {
     VideoSupport.device = null;
+    VideoSupport.hasSurfaceControl = false;
     await GStorage.setting.clear();
   });
 
@@ -204,6 +205,98 @@ void main() {
     expect(select(eightK).$1, 127);
     expect(Pref.preferCodecs.first, VideoDecodeFormatType.AVC);
     expect(VideoSupport.fnval(126), 4048);
+  });
+
+  group('杜比视界', () {
+    /// 126 的编码是 [codecs] 时列出哪些画质
+    List<int> listed(String codecs, {bool isOnlyOne = false}) {
+      final ids = [
+        126,
+        if (!isOnlyOne) ...const [125, 120],
+      ];
+      final data = PlayUrlModel.fromJson({
+        'accept_quality': [...ids],
+        'support_formats': [
+          for (final id in ids) {'quality': id},
+        ],
+        'dash': {
+          'duration': 0,
+          'video': [
+            for (final id in ids)
+              {
+                'id': id,
+                'codecid': hevc,
+                'codecs': id == 126 ? codecs : 'hev1',
+              },
+          ],
+        },
+      });
+      final result = data.dash!.video!.map((e) => e.id).toList();
+      expect(data.acceptQuality, result);
+      expect(data.supportFormats!.map((e) => e.quality), result);
+      return result;
+    }
+
+    const profile5 = 'dvh1.05.07';
+
+    test('Profile 5 只在能由解码器直接输出到支持的屏幕时列出来', () async {
+      // 其他平台
+      for (final device in [null, full]) {
+        VideoSupport.device = device;
+        expect(listed(profile5), [125, 120]);
+      }
+      VideoSupport.hasSurfaceControl = true;
+      expect(listed(profile5), [126, 125, 120]);
+      VideoSupport.device = hdr4K;
+      expect(listed(profile5), [125, 120]);
+
+      VideoSupport.device = full;
+      for (final (hwdec, isListed) in const [
+        ('mediacodec,mediacodec-copy', true),
+        ('auto-safe', true),
+        ('mediacodec-copy', false),
+        ('no', false),
+      ]) {
+        await GStorage.setting.put(SettingBoxKey.hardwareDecoding, hwdec);
+        expect(listed(profile5).contains(126), isListed, reason: hwdec);
+      }
+      await GStorage.setting.delete(SettingBoxKey.hardwareDecoding);
+      await GStorage.setting.put(SettingBoxKey.enableHA, false);
+      expect(listed(profile5), [125, 120]);
+    });
+
+    test('其余的也能当普通的 HDR 显示，都列出来', () {
+      for (final device in [null, hdr4K, full]) {
+        VideoSupport.device = device;
+        expect(listed('dvh1.08.09'), [126, 125, 120]);
+        expect(listed('hvc1.2.4.L153.90'), [126, 125, 120]);
+      }
+    });
+
+    test('只有它时也列出来', () {
+      expect(listed(profile5, isOnlyOne: true), [126]);
+    });
+
+    test('只有名字没有地址的留着，要大会员才能看', () {
+      final data = PlayUrlModel.fromJson({
+        'accept_quality': [126, 80],
+        'support_formats': [
+          {
+            'quality': 126,
+            'codecs': [profile5],
+          },
+          {'quality': 80},
+        ],
+        'dash': {
+          'duration': 0,
+          'video': [
+            {'id': 80, 'codecid': avc, 'codecs': 'avc1'},
+          ],
+        },
+      });
+      expect(data.acceptQuality, [126, 80]);
+      expect(data.supportFormats!.map((e) => e.quality), [126, 80]);
+    });
   });
 
   test('播放中最大会换成多大的画面：能播放的里面，不超过 4K 的', () {
