@@ -142,7 +142,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   static PlPlayerController? _instance;
 
-  PlayerStatus playerStatus = .paused;
+  final Rx<PlayerStatus> _playerStatus = Rx(.paused);
+  PlayerStatus get playerStatus => _playerStatus.value;
 
   final Rx<DataStatus> dataStatus = Rx(.none);
 
@@ -1506,6 +1507,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _videoPlayerController!.state.playing &&
       _properties!['core-idle'] == 'no';
 
+  /// 正在打开、跳转或停下来缓冲，停着时也一样
+  bool get _isWaiting =>
+      _properties!['seeking'] != 'no' ||
+      _properties!['paused-for-cache'] == 'yes';
+
   /// 不等播到要换的位置，马上换，播放器接着从 [position] 读。
   /// 换成的画面接在之前的文件里时，改成从它自己的文件播，那里从头到尾都有它。
   ///
@@ -1771,6 +1777,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       'current-tracks/video/dolby-vision-profile';
 
   void _onPropertiesChanged() {
+    // 停着时，加载好了 media_kit 也不通知
+    if (playerStatus.isPaused) isBuffering.value = _isWaiting;
     if (_texture != null &&
         _output != null &&
         _selectedTrack != 'no' &&
@@ -1807,7 +1815,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       /// playing
       stream.playing.listen((bool playing) {
         if (playing) {
-          playerStatus = .playing;
+          _playerStatus.value = .playing;
           _stopWakeLockTimer();
           _updatePlaybackState();
           WakelockPlus.enable();
@@ -1820,9 +1828,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             }
           }
         } else {
-          playerStatus = .paused;
-          // 停着时不会接着播，之后也不一定再通知，以播放器报告的为准
-          isBuffering.value = player.state.buffering;
+          _playerStatus.value = .paused;
+          isBuffering.value = _isWaiting;
           _followAudio(true);
           if (_isNearMixedStart) _switchVideoAt(currentPosition!);
           _startWakeLockTimer();
@@ -1843,7 +1850,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ///completed
       stream.completed.listen((bool completed) {
         if (completed) {
-          playerStatus = .completed;
+          _playerStatus.value = .completed;
           _startWakeLockTimer();
 
           for (final element in _statusListeners) {
@@ -1884,13 +1891,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (!_isBufferedBySource) buffered.value = buffer.inSeconds;
       }),
       stream.buffering.listen((bool buffering) {
-        // 停下来缓冲时跳转、换画质，数据还没到也会通知不再缓冲，
-        // 之后真的接着播时不再通知，见 [_onPropertiesChanged]
-        isBuffering.value =
-            buffering || playerStatus.isPlaying && !_isAdvancing;
         if (buffering) _followAudio(true);
-        if (!playerStatus.isCompleted) {
-          _stopWakeLockTimer();
+        // 停着时不一定通知，见 [_onPropertiesChanged]
+        if (playerStatus.isPlaying) {
+          // 停下来缓冲时跳转、换画质，数据还没到也会通知不再缓冲，
+          // 之后真的接着播时不再通知，见 [_onPropertiesChanged]
+          isBuffering.value = buffering || isBuffering.value && !_isAdvancing;
           _updatePlaybackState();
         }
       }),
@@ -2039,13 +2045,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     audioSessionHandler?.setActive(true);
 
-    playerStatus = .playing;
+    _playerStatus.value = .playing;
   }
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
     await _videoPlayerController?.pause();
-    playerStatus = .paused;
+    _playerStatus.value = .paused;
 
     // 主动暂停时让出音频焦点
     if (!isInterrupt) {

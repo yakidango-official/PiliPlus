@@ -236,8 +236,9 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
         processingState = .ready;
         speed = 0;
       case .paused:
-        playing = isBuffering;
-        processingState = isBuffering ? .buffering : .ready;
+        // 还在加载时也是，加载完不会自己接着播。接着要播放的不报告暂停，见 PlPlayerController
+        playing = false;
+        processingState = .ready;
     }
     _updateState(
       processingState,
