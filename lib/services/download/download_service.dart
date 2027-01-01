@@ -720,7 +720,9 @@ class DownloadService extends GetxService {
           _downloadManager = DownloadManager(
             urls: [first.url, ...first.backupUrls],
             path: path.join(videoDir.path, PathUtils.videoNameType1),
+            md5: first.md5,
             onReceiveProgress: _onReceive,
+            onVerify: _onVerify,
             onDone: _onDone,
           );
           break;
@@ -734,7 +736,9 @@ class DownloadService extends GetxService {
           _downloadManager = DownloadManager(
             urls: [video.baseUrl, ...?video.backupUrl],
             path: videoPath,
+            md5: video.md5,
             onReceiveProgress: _onReceive,
+            onVerify: _onVerify,
             onDone: _onDone,
           );
           final audio = mediaFileInfo.audio;
@@ -742,6 +746,7 @@ class DownloadService extends GetxService {
             _audioDownloadManager = DownloadManager(
               urls: [audio.first.baseUrl, ...?audio.first.backupUrl],
               path: path.join(videoDir.path, PathUtils.audioNameType2),
+              md5: audio.first.md5,
               onReceiveProgress: null,
               onDone: _onAudioDone,
             );
@@ -794,6 +799,13 @@ class DownloadService extends GetxService {
         ..downloadedBytes = progress
         ..status = DownloadStatus.downloading;
       curDownload.refresh();
+    }
+  }
+
+  void _onVerify() {
+    if (curDownload.value case final entry?) {
+      entry.downloadedBytes = entry.totalBytes;
+      _updateCurStatus(DownloadStatus.verifying);
     }
   }
 

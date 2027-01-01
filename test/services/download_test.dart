@@ -4,6 +4,10 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:PiliPlus/grpc/bilibili/app/playerunite/v1.pb.dart';
+import 'package:PiliPlus/grpc/bilibili/playershared.pb.dart';
+import 'package:PiliPlus/grpc/grpc_req.dart';
+import 'package:PiliPlus/grpc/url.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
@@ -14,6 +18,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/video_support.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:crypto/crypto.dart' show md5;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -107,6 +112,10 @@ void main() {
   final data = Uint8List.fromList([
     for (int i = 0; i < 300000; i++) (i * i) >> 3 & 0xff,
   ]);
+  final dataMd5 = md5.convert(data).toString();
+
+  /// 和 [data] 一样长，只差一个字节
+  final wrongData = Uint8List.fromList(data)..[1000] ^= 1;
   final hosts = _LocalHosts();
   late Directory tempDir;
   late File file;
@@ -145,13 +154,15 @@ void main() {
 
   /// 下载到结束，返回 onDone 收到的错误
   Future<(DownloadManager, Object?)> download(
-    List<String> hosts, [
+    List<String> hosts, {
+    String md5 = '',
     void Function(int, int)? onReceiveProgress,
-  ]) async {
+  }) async {
     final done = Completer<Object?>();
     final manager = DownloadManager(
       urls: [for (final host in hosts) 'http://$host/video.m4s'],
       path: file.path,
+      md5: md5,
       onReceiveProgress: onReceiveProgress,
       onDone: done.complete,
     );
@@ -210,7 +221,10 @@ void main() {
       a = await serve('a.test', big)
         ..limitsRange = true;
       final totals = <int>{};
-      await download(['a.test'], (_, total) => totals.add(total));
+      await download(
+        ['a.test'],
+        onReceiveProgress: (_, total) => totals.add(total),
+      );
       expect(a.requests, [0, 32 * 1024 * 1024 - 1]);
       expect(totals, {big.length});
       expect(listEquals(file.readAsBytesSync(), big), isTrue);
@@ -247,6 +261,65 @@ void main() {
       expect(manager.allUrlsFailed, isFalse);
       expect(b.requests, isEmpty);
     });
+
+    test('md5 不对时删掉，从下一个地址重下', () async {
+      a = await serve('a.test', wrongData);
+      final (manager, error) = await download([
+        'a.test',
+        'b.test',
+      ], md5: dataMd5.toUpperCase());
+      expect(error, isNull);
+      expect(manager.status, DownloadStatus.completed);
+      expect(a.requests, [0]);
+      expect(b.requests, [0]);
+      expect(file.readAsBytesSync(), data);
+    });
+
+    test('接上的是另一个文件时，从头重下', () async {
+      file.writeAsBytesSync(wrongData.sublist(0, 100000));
+      final (manager, _) = await download(['a.test', 'b.test'], md5: dataMd5);
+      expect(manager.status, DownloadStatus.completed);
+      expect(a.requests, [99999]);
+      expect(b.requests, [0]);
+      expect(file.readAsBytesSync(), data);
+    });
+
+    test('每个地址的 md5 都不对时失败，不留文件', () async {
+      a = await serve('a.test', wrongData);
+      b = await serve('b.test', wrongData);
+      final (manager, error) = await download([
+        'a.test',
+        'b.test',
+      ], md5: dataMd5);
+      expect(error, isNotNull);
+      expect(manager.status, DownloadStatus.failDownload);
+      expect(manager.allUrlsFailed, isTrue);
+      expect(file.existsSync(), isFalse);
+    });
+
+    test('核对时暂停，留着文件', () async {
+      // 够大，暂停时还没算完
+      final big = Uint8List(100 * 1024 * 1024);
+      a = await serve('a.test', big);
+      file.writeAsBytesSync(big);
+      late final DownloadManager manager;
+      Future<void>? cancelled;
+      final done = Completer<Object?>();
+      manager = DownloadManager(
+        urls: const ['http://a.test/video.m4s', 'http://b.test/video.m4s'],
+        path: file.path,
+        md5: dataMd5,
+        onReceiveProgress: null,
+        onVerify: () => cancelled = manager.cancel(isDelete: false),
+        onDone: done.complete,
+      );
+      expect(await done.future, isNotNull);
+      await cancelled;
+      expect(manager.status, DownloadStatus.pause);
+      expect(manager.allUrlsFailed, isFalse);
+      expect(b.requests, isEmpty);
+      expect(file.lengthSync(), big.length);
+    });
   });
 
   group('DownloadService', () {
@@ -260,9 +333,53 @@ void main() {
     /// 其他视频的画质、编码、主机
     late List<(int, int, String)> otherVideos;
 
+    /// App 接口给的视频、音频的 md5，空的表示接口失败
+    late (String, String)? md5s;
+
+    /// App 接口收到的请求
+    late List<PlayViewUniteReq> playViews;
+
     setUp(() async {
       playUrlCount = 0;
       otherVideos = const [];
+      md5s = null;
+      playViews = [];
+      final app = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => app.close(force: true));
+      hosts.ports['app.bilibili.com'] = app.port;
+      app.listen((request) async {
+        expect(request.uri.path, GrpcUrl.playViewUnite);
+        final body = await request.expand((e) => e).toList();
+        playViews.add(
+          PlayViewUniteReq.fromBuffer(
+            GrpcReq.decompressProtobuf(Uint8List.fromList(body)),
+          ),
+        );
+        final response = request.response;
+        if (md5s case (final video, final audio)) {
+          final reply = PlayViewUniteReply(
+            vodInfo: VodInfo(
+              streamList: [
+                Stream(
+                  dashVideo: DashVideo(
+                    baseUrl: 'https://c.test/80.m4s?e=1',
+                    md5: video,
+                  ),
+                ),
+              ],
+              dashAudio: [
+                DashItem(baseUrl: 'https://c.test/30280.m4s?e=1', md5: audio),
+              ],
+            ),
+          );
+          response
+            ..headers.set('grpc-status', '0')
+            ..add(GrpcReq.compressProtobuf(reply.writeToBuffer()));
+        } else {
+          response.headers.set('grpc-status', '2');
+        }
+        response.close();
+      });
       final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => api.close(force: true));
       hosts.ports['api.bilibili.com'] = api.port;
@@ -466,6 +583,57 @@ void main() {
       expect(entry.isCompleted, isTrue);
       expect(a.requests, isEmpty);
       expect(hevc.requests, [0]);
+    });
+
+    test('md5 按文件名对应，都不对时重新请求地址', () async {
+      a = await serve('a.test', wrongData);
+      md5s = (dataMd5, dataMd5);
+      playUrls = [
+        (['a.test'], ['b.test']),
+        (['b.test'], ['b.test']),
+      ];
+      final statuses = <DownloadStatus>{};
+      service.curDownload.listen((e) {
+        if (e != null) statuses.add(e.status);
+      });
+      await download();
+      expect(entry.isCompleted, isTrue);
+      expect(statuses, contains(DownloadStatus.verifying));
+      expect(playUrlCount, 2);
+      expect(read(PathUtils.videoNameType2), data);
+      expect(read(PathUtils.audioNameType2), data);
+
+      expect(playViews, hasLength(2));
+      final PlayViewUniteReq(:vod, :extraContent) = playViews.first;
+      expect(vod.aid.toInt(), 1);
+      expect(vod.cid.toInt(), 1);
+      expect(vod.qn.toInt(), 80);
+      expect(vod.preferCodecType, CodeType.CODE264);
+      expect(extraContent, isEmpty);
+    });
+
+    test('音频的 md5 不对时也重下', () async {
+      b = await serve('b.test', wrongData);
+      md5s = (dataMd5, dataMd5);
+      playUrls = [
+        (['a.test'], ['b.test']),
+        (['a.test'], ['a.test']),
+      ];
+      await download();
+      expect(entry.isCompleted, isTrue);
+      expect(playUrlCount, 2);
+      expect(read(PathUtils.audioNameType2), data);
+    });
+
+    test('没有 md5 时照样完成', () async {
+      a = await serve('a.test', wrongData);
+      playUrls = [
+        (['a.test'], ['b.test']),
+      ];
+      await download();
+      expect(entry.isCompleted, isTrue);
+      expect(playViews, hasLength(1));
+      expect(read(PathUtils.videoNameType2), wrongData);
     });
 
     test('其他 CDN 设置也一样重试', () async {

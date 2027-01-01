@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/utils/extension/file_ext.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart';
 
 class DownloadManager {
@@ -15,7 +17,13 @@ class DownloadManager {
   /// 前一个失败，才从断点换下一个
   final List<String> urls;
   final String path;
+
+  /// 下完后核对，空的不核对
+  final String md5;
   final void Function(int, int)? onReceiveProgress;
+
+  /// 下完了，开始核对
+  final void Function()? onVerify;
   final void Function([Object? error]) onDone;
 
   DownloadStatus _status = DownloadStatus.downloading;
@@ -31,7 +39,9 @@ class DownloadManager {
   DownloadManager({
     required this.urls,
     required this.path,
+    this.md5 = '',
     required this.onReceiveProgress,
+    this.onVerify,
     required this.onDone,
   }) {
     task = _start();
@@ -131,6 +141,16 @@ class DownloadManager {
       }
       await sink.close();
       if (received < total) return await _start(index);
+      if (md5.isNotEmpty) {
+        onVerify?.call();
+        final actual = await _fileMd5();
+        if (_cancelToken.isCancelled) throw StateError('cancelled');
+        if (actual != md5.toLowerCase()) {
+          // 不知道错在哪一段，删掉重下
+          received = 0;
+          throw StateError('md5 is $actual, should be $md5');
+        }
+      }
       _status = DownloadStatus.completed;
       onDone();
     } catch (e) {
@@ -138,6 +158,26 @@ class DownloadManager {
       return;
     }
   }
+
+  /// 取消时中途停下，免得等它读完整个文件
+  Future<String> _fileMd5() async {
+    final port = RawReceivePort(
+      (SendPort stop) => _cancelToken.whenCancel.then((_) => stop.send(null)),
+    );
+    try {
+      return await _computeMd5(path, port.sendPort);
+    } finally {
+      port.close();
+    }
+  }
+
+  static Future<String> _computeMd5(String path, SendPort port) =>
+      Isolate.run(() async {
+        bool stopped = false;
+        port.send(RawReceivePort((_) => stopped = true).sendPort);
+        final data = File(path).openRead().takeWhile((_) => !stopped);
+        return (await crypto.md5.bind(data).single).toString();
+      });
 
   Future<void> cancel({required bool isDelete}) {
     if (!isDelete && _status == DownloadStatus.downloading) {

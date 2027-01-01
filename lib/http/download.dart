@@ -1,3 +1,5 @@
+import 'package:PiliPlus/grpc/bilibili/playershared.pbenum.dart' show CodeType;
+import 'package:PiliPlus/grpc/player.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
@@ -81,6 +83,13 @@ abstract final class DownloadHttp {
               targetFormat.displayDesc ??
               VideoQuality.fromCode(targetQuality).shortDesc;
 
+        final md5s = await _getMd5s(
+          entry,
+          ep,
+          qn: targetQuality,
+          codecid: videoDash.codecid,
+        );
+
         Type2File? audioFile;
         final List<AudioItem>? audioList = dash.audio;
         if (audioList != null && audioList.isNotEmpty) {
@@ -107,7 +116,7 @@ abstract final class DownloadHttp {
             bandwidth: audioDash.bandWidth ?? 0,
             codecid: audioDash.codecid ?? 0,
             size: 0,
-            md5: '',
+            md5: md5s[_fileName(audioUrls.first)] ?? '',
             noRexcode: false,
             frameRate: audioDash.frameRate ?? '',
             width: audioDash.width ?? 1,
@@ -133,7 +142,7 @@ abstract final class DownloadHttp {
             bandwidth: videoDash.bandWidth ?? 0,
             codecid: videoDash.codecid ?? 0,
             size: 0,
-            md5: '',
+            md5: md5s[_fileName(videoUrls.first)] ?? '',
             noRexcode: false,
             frameRate: videoDash.frameRate ?? '',
             width: videoDash.width ?? 1,
@@ -155,17 +164,6 @@ abstract final class DownloadHttp {
         }
         final first = response.durl!.first;
         final urls = VideoUtils.getCdnUrls(first.playUrls);
-        final List<Type1Segment> segmentList = [
-          Type1Segment(
-            backupUrls: urls.sublist(1),
-            bytes: first.size ?? 0,
-            duration: first.length ?? 0,
-            md5: '',
-            metaUrl: '',
-            order: first.order ?? 0,
-            url: urls.first,
-          ),
-        ];
         final FormatItem? formatItem = response.supportFormats
             ?.firstWhereOrNull((e) => e.quality == response.quality);
         final String description =
@@ -179,6 +177,19 @@ abstract final class DownloadHttp {
           ..videoQuality = targetVideoQa
           ..preferedVideoQuality = targetVideoQa
           ..qualityPithyDescription = description;
+
+        final md5s = await _getMd5s(entry, ep, qn: targetVideoQa);
+        final List<Type1Segment> segmentList = [
+          Type1Segment(
+            backupUrls: urls.sublist(1),
+            bytes: first.size ?? 0,
+            duration: first.length ?? 0,
+            md5: md5s[_fileName(urls.first)] ?? '',
+            metaUrl: '',
+            order: first.order ?? 0,
+            url: urls.first,
+          ),
+        ];
 
         final List<Type1PlayerCodecConfig> playerCodecConfigList = [
           Type1PlayerCodecConfig(
@@ -219,4 +230,46 @@ abstract final class DownloadHttp {
       throw res.toString();
     }
   }
+
+  /// 各文件的 md5，以文件名为键。网页接口不给 md5，App 接口给，两边是同一批文件
+  static Future<Map<String, String>> _getMd5s(
+    BiliDownloadEntryInfo entry,
+    EpInfo? ep, {
+    required int qn,
+    int? codecid,
+  }) async {
+    final res = await PlayerGrpc.playView(
+      aid: entry.avid,
+      cid: entry.cid,
+      epid: ep?.episodeId,
+      seasonId: entry.seasonId,
+      qn: qn,
+      codec: switch (codecid) {
+        7 => CodeType.CODE264,
+        12 => CodeType.CODE265,
+        13 => CodeType.CODEAV1,
+        _ => null,
+      },
+    );
+    if (res case Success(:final response)) {
+      final vodInfo = response.vodInfo;
+      return {
+        for (final stream in vodInfo.streamList) ...{
+          if (stream.hasDashVideo())
+            _fileName(stream.dashVideo.baseUrl): stream.dashVideo.md5,
+          for (final segment in stream.segmentVideo.segment)
+            _fileName(segment.url): segment.md5,
+        },
+        for (final audio in [
+          ...vodInfo.dashAudio,
+          ...vodInfo.dolby.audio,
+          if (vodInfo.lossLessItem.hasAudio()) vodInfo.lossLessItem.audio,
+        ])
+          _fileName(audio.baseUrl): audio.md5,
+      };
+    }
+    return const {};
+  }
+
+  static String _fileName(String url) => Uri.parse(url).path.split('/').last;
 }

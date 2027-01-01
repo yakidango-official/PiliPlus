@@ -545,6 +545,7 @@ class EpInfo {
 enum DownloadStatus {
   downloading('正在下载'),
   audioDownloading('正在下载音频'),
+  verifying('正在校验'),
   getDanmaku('获取弹幕'),
   getPlayUrl('获取播放地址'),
   //
@@ -561,7 +562,7 @@ enum DownloadStatus {
   final String message;
   const DownloadStatus(this.message);
 
-  bool get isDownloading => index <= 3;
+  bool get isDownloading => index < completed.index;
 
   bool get isFailed =>
       index >= failDownload.index && index <= failPlayUrl.index;
