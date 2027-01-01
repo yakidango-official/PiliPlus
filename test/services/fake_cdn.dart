@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 /// 假的 CDN 主机：按 Range 返回 [data]，可以注入延迟、限速和各种故障
 class FakeCdn {
-  FakeCdn._(this._server, this.data) {
+  FakeCdn._(this._server, this.data) : _port = _server.port {
     _server.listen(_onRequest);
   }
 
@@ -13,6 +13,9 @@ class FakeCdn {
       FakeCdn._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), data);
 
   final HttpServer _server;
+
+  /// 停了以后，还没关的取流可能再来要地址
+  final int _port;
   final Uint8List data;
 
   int status = HttpStatus.partialContent;
@@ -44,7 +47,7 @@ class FakeCdn {
 
   String get url => urlOf('/upgcxcode/1.m4s?upsig=1');
   String urlOf(String path, {String scheme = 'http'}) =>
-      '$scheme://127.0.0.1:${_server.port}$path';
+      '$scheme://127.0.0.1:$_port$path';
 
   Future<void> _onRequest(HttpRequest request) async {
     final range = RegExp(
