@@ -1180,7 +1180,7 @@ packages:
     description:
       path: "libs/android/media_kit_libs_android_video"
       ref: "mpv-0.42"
-      resolved-ref: daa1627e2003daf4d08ac26c6ba93de39c72d220
+      resolved-ref: "982456848bada1ac55e3ad68419a5a3c59ce74f7"
       url: "https://github.com/yakidango-official/media-kit.git"
     source: git
     version: "1.3.7"
